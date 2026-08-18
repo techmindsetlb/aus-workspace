@@ -2296,7 +2296,7 @@ function openSettings() {
 
   showModal(`
     <div class="modal-h">
-      <div class="modal-h-title">🎨 Customize</div>
+      <div class="modal-h-title">⚙️ Settings</div>
       <button class="modal-close" onclick="closeModal()"><i class="fa-solid fa-xmark"></i></button>
     </div>
     <div class="modal-b">
@@ -2376,6 +2376,84 @@ function openSettings() {
   `);
   loadCalendarStatus();
   loadSecurity();
+}
+
+// ===== PROFILE (account info · change password) =====
+function openProfile() {
+  const u = AUTH.username || '';
+  const initial = avatarInitial(u);
+  const color = avatarColor(u);
+  showModal(`
+    <div class="modal-h">
+      <div class="modal-h-title">👤 Profile</div>
+      <button class="modal-close" onclick="closeModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="modal-b">
+      <div class="profile-card">
+        <span class="assignee-avatar profile-avatar" style="background:${color}">${esc(initial)}</span>
+        <div class="profile-info">
+          <div class="profile-name">${esc(u)}</div>
+          <div class="form-hint" id="profileEmail">Loading…</div>
+          <div class="form-hint" id="profileJoined"></div>
+        </div>
+      </div>
+      <div class="form-g">
+        <label class="form-l"><i class="fa-solid fa-key"></i> Change Password</label>
+        <input class="form-i" type="password" id="cpCurrent" placeholder="Current password" autocomplete="current-password">
+        <input class="form-i" type="password" id="cpNew" placeholder="New password (min 6 characters)" autocomplete="new-password" style="margin-top:8px">
+        <input class="form-i" type="password" id="cpConfirm" placeholder="Confirm new password" autocomplete="new-password" style="margin-top:8px" onkeydown="if(event.key==='Enter')changePassword()">
+        <button class="btn btn-accent btn-sm" style="margin-top:10px" onclick="changePassword()"><i class="fa-solid fa-key"></i> Update password</button>
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn btn-ghost" onclick="logout()"><i class="fa-solid fa-right-from-bracket"></i> Log out</button>
+      <button class="btn btn-ghost" onclick="closeModal()">Close</button>
+    </div>
+  `);
+  loadProfileInfo();
+}
+
+async function loadProfileInfo() {
+  const em = document.getElementById('profileEmail');
+  const jd = document.getElementById('profileJoined');
+  if (!em || !jd) return;
+  if (!SYNC.enabled) { em.textContent = 'Offline — log in to see account details'; jd.textContent = ''; return; }
+  try {
+    const res = await fetch(SYNC.url + '/api/me', { headers: authHeaders() });
+    const j = await res.json().catch(() => ({}));
+    if (j.email) {
+      em.innerHTML = '📧 ' + esc(j.email) + (j.verified
+        ? ' <span class="profile-badge ok">✓ verified</span>'
+        : ' <span class="profile-badge warn">unverified</span> <button class="btn btn-ghost btn-sm" onclick="resendVerifyFromSettings()">Resend verification email</button>');
+    } else {
+      em.textContent = 'No email on this account';
+    }
+    if (j.createdAt) {
+      jd.textContent = 'Member since ' + new Date(j.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+    }
+  } catch (e) {
+    em.textContent = 'Could not reach the sync server';
+  }
+}
+
+async function changePassword() {
+  if (!SYNC.enabled) { toast('Log in to change your password', 'err'); return; }
+  const cur = document.getElementById('cpCurrent')?.value || '';
+  const nw = document.getElementById('cpNew')?.value || '';
+  const cf = document.getElementById('cpConfirm')?.value || '';
+  if (!cur || !nw || !cf) { toast('Fill in all three password fields', 'err'); return; }
+  if (nw.length < 6) { toast('New password must be at least 6 characters', 'err'); return; }
+  if (nw !== cf) { toast('New passwords do not match', 'err'); return; }
+  try {
+    const res = await fetch(SYNC.url + '/api/change-password', {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ currentPassword: cur, newPassword: nw })
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(j.error || 'Could not change password', 'err'); return; }
+    ['cpCurrent', 'cpNew', 'cpConfirm'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    toast('🔑 Password updated — other devices were signed out', 'ok');
+  } catch (e) { toast('Failed: ' + e.message, 'err'); }
 }
 
 // ===== GOOGLE CALENDAR (per-user) =====

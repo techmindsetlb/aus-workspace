@@ -608,8 +608,28 @@ export default {
       if (!me) return json({ error: 'Not logged in' }, 401);
 
       if (path === '/api/me' && request.method === 'GET') {
-        const full = await env.DB.prepare('SELECT twofa_secret FROM users WHERE id = ?').bind(me.id).first();
-        return json({ ok: true, username: me.username, verified: !!me.verified, email: me.email || '', twofaEnabled: !!full?.twofa_secret });
+        const full = await env.DB.prepare('SELECT twofa_secret, created_at FROM users WHERE id = ?').bind(me.id).first();
+        return json({ ok: true, username: me.username, verified: !!me.verified, email: me.email || '', twofaEnabled: !!full?.twofa_secret, createdAt: full?.created_at || null });
+      }
+
+      // ---------- CHANGE PASSWORD ----------
+      if (path === '/api/change-password' && request.method === 'POST') {
+        const body = await readJson(request);
+        const currentPassword = String(body?.currentPassword || '');
+        const newPassword = String(body?.newPassword || '');
+        if (newPassword.length < 6) return json({ error: 'Password must be at least 6 characters' }, 400);
+        const user = await env.DB.prepare('SELECT id, pass_hash, salt FROM users WHERE id = ?').bind(me.id).first();
+        if (!user) return json({ error: 'Account not found' }, 404);
+        const hash = await hashPassword(currentPassword, user.salt, iterations);
+        if (!safeEqual(hash, user.pass_hash)) return json({ error: 'Current password is incorrect' }, 401);
+        const newSalt = randomHex(16);
+        const newHash = await hashPassword(newPassword, newSalt, iterations);
+        await env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').bind(newHash, newSalt, me.id).run();
+        // Sign out every other device, keep this session
+        const h = request.headers.get('Authorization') || '';
+        const thisToken = h.startsWith('Bearer ') ? h.slice(7) : '';
+        if (thisToken) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(me.id, thisToken).run();
+        return json({ ok: true });
       }
 
       // ---------- USER DIRECTORY (for card assignees) ----------

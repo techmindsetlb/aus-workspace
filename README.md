@@ -208,7 +208,9 @@ Now whenever you set, change, or remove a due date on a card, the matching all-d
 | `GET /api/auth/google` | Redirect to Google consent screen |
 | `GET /api/auth/google/callback` | Google bounce-back: exchanges code, returns `#google-token=` to the app |
 | `POST /api/logout` | Invalidate the session token |
-| `GET /api/me` | Validate token — returns username, email, verified, 2FA status |
+| `GET /api/me` | Validate token — returns username, email, verified, 2FA status, member-since date |
+| `POST /api/change-password` | Change password (verifies current one; signs out other devices) |
+| `GET /api/users` | List registered usernames (for card assignees) |
 | `GET /api/verify?token=` | Email-verification link (public) → redirects `#verified` |
 | `POST /api/resend-verify` | Resend the verification email |
 | `POST /api/forgot` | Send a password-reset email (always succeeds) |
