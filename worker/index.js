@@ -50,6 +50,15 @@ function isValidHttpUrl(s) {
   return typeof s === 'string' && /^https?:\/\//i.test(s) && s.length < 500;
 }
 
+// Where the app should be redirected back to after verify/reset/Google flows.
+// Prefer the full app URL sent by the frontend (path included — the browser's
+// Origin header drops the path, so GitHub Pages subfolders like /aus-workspace/
+// would 404); fall back to the Origin header / env / worker origin.
+function callbackOrigin(body, originOf) {
+  if (body && typeof body.origin === 'string' && isValidHttpUrl(body.origin)) return body.origin.replace(/\/+$/, '');
+  return originOf;
+}
+
 // Derive a unique, valid username from a Google email (local part first).
 async function uniqueUsername(env, email) {
   let base = String(email.split('@')[0] || '').replace(/[^A-Za-z0-9_.-]/g, '');
@@ -321,6 +330,7 @@ export default {
         const username = String(body?.username || '').trim();
         const password = String(body?.password || '');
         const email = String(body?.email || '').trim().toLowerCase();
+        const storeOrigin = callbackOrigin(body, originOf);
         if (!USERNAME_RE.test(username)) return json({ error: 'Username must be 3–20 characters (letters, numbers, . _ -)' }, 400);
         if (password.length < 6) return json({ error: 'Password must be at least 6 characters' }, 400);
         if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: 'That email address looks invalid' }, 400);
@@ -339,7 +349,7 @@ export default {
           .bind(id, username, passHash, salt, email || null, verified, Date.now()).run();
         let verifySent = false;
         if (email) {
-          const t = await issueAuthToken(env, id, 'verify', isValidHttpUrl(originOf) ? originOf : null, 24 * 3600 * 1000);
+          const t = await issueAuthToken(env, id, 'verify', isValidHttpUrl(storeOrigin) ? storeOrigin : null, 24 * 3600 * 1000);
           verifySent = await sendEmail(env, email, 'Verify your Abbass Workspace account', `Hi ${username},\n\nConfirm your email to finish creating your account:\n${url.origin}/api/verify?token=${t}\n\nThis link expires in 24 hours. — Abbass Workspace`);
         }
         const token = await issueToken(env, id, device);
@@ -394,7 +404,7 @@ export default {
         const username = String(body?.username || '').trim();
         const user = await env.DB.prepare('SELECT id, username, email FROM users WHERE username = ?').bind(username).first();
         if (user && user.email && !user.verified) {
-          const t = await issueAuthToken(env, user.id, 'verify', isValidHttpUrl(originOf) ? originOf : null, 24 * 3600 * 1000);
+          const t = await issueAuthToken(env, user.id, 'verify', isValidHttpUrl(callbackOrigin(body, originOf)) ? callbackOrigin(body, originOf) : null, 24 * 3600 * 1000);
           await sendEmail(env, user.email, 'Verify your Abbass Workspace account', `Hi ${user.username},\n\nConfirm your email to finish creating your account:\n${url.origin}/api/verify?token=${t}\n\nThis link expires in 24 hours. — Abbass Workspace`);
         }
         return json({ ok: true }); // always ok (no user enumeration)
@@ -407,7 +417,7 @@ export default {
         const username = String(body?.username || '').trim();
         const user = await env.DB.prepare('SELECT id, username, email FROM users WHERE username = ?').bind(username).first();
         if (user && user.email) {
-          const t = await issueAuthToken(env, user.id, 'reset', isValidHttpUrl(originOf) ? originOf : null, 30 * 60 * 1000);
+          const t = await issueAuthToken(env, user.id, 'reset', isValidHttpUrl(callbackOrigin(body, originOf)) ? callbackOrigin(body, originOf) : null, 30 * 60 * 1000);
           await sendEmail(env, user.email, 'Reset your Abbass Workspace password', `Hi ${user.username},\n\nReset your password with this link (valid 30 minutes):\n${url.origin}/api/reset?token=${t}\n\nIf you didn\'t ask for this, you can ignore this email. — Abbass Workspace`);
         }
         return json({ ok: true }); // always ok (no user enumeration)

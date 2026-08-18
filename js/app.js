@@ -2464,7 +2464,7 @@ async function revokeSession(token) {
 
 async function resendVerifyFromSettings() {
   try {
-    await fetch(SYNC.url + '/api/resend-verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: AUTH.username }) });
+    await fetch(SYNC.url + '/api/resend-verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: AUTH.username, origin: appOrigin() }) });
     toast('📧 Verification email sent', 'ok');
   } catch (e) { toast('Could not send', 'err'); }
 }
@@ -4221,6 +4221,14 @@ document.getElementById('modalOverlay').addEventListener('click', e => {
 });
 
 // ===== AUTH (login / register) =====
+// Full URL of the running app (path included, hash stripped) so the worker
+// redirects OAuth / verify / reset callbacks back to the exact page. Using
+// location.origin alone drops the subpath (e.g. /aus-workspace/) and lands on
+// a 404 for sites hosted in a GitHub Pages subfolder.
+function appOrigin() {
+  return (location.origin && location.origin !== 'null') ? location.href.split('#')[0].replace(/\/+$/, '') : '';
+}
+
 // Redirect the browser to the worker's Google OAuth entry point. The worker
 // exchanges the code server-side and bounces back with #google-token=...
 function googleLogin() {
@@ -4228,7 +4236,7 @@ function googleLogin() {
   if (btn) btn.disabled = true;
   if (!settings.syncUrl) settings.syncUrl = 'https://abbass-workspace-accounts.techmindset-leb.workers.dev';
   const base = (settings.syncUrl || '').trim().replace(/\/+$/, '');
-  const origin = location.origin && location.origin !== 'null' ? location.origin : '';
+  const origin = appOrigin();
   location.href = base + '/api/auth/google' + (origin ? '?origin=' + encodeURIComponent(origin) : '');
 }
 
@@ -4338,7 +4346,7 @@ async function resendVerify() {
   if (!username) { setAuthError('Enter your username to resend'); return; }
   try {
     const base = (settings.syncUrl || 'https://abbass-workspace-accounts.techmindset-leb.workers.dev').trim().replace(/\/+$/, '');
-    await fetch(base + '/api/resend-verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
+    await fetch(base + '/api/resend-verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, origin: appOrigin() }) });
     setAuthError('📧 Verification email sent — check your inbox');
     hideResend();
   } catch (e) { setAuthError('Could not resend — try again later'); }
@@ -4357,7 +4365,7 @@ async function forgotPassword() {
   if (btn) btn.disabled = true;
   try {
     const base = (settings.syncUrl || 'https://abbass-workspace-accounts.techmindset-leb.workers.dev').trim().replace(/\/+$/, '');
-    await fetch(base + '/api/forgot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
+    await fetch(base + '/api/forgot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, origin: appOrigin() }) });
     setAuthError('📧 If that account exists, a reset link is on its way — check your inbox');
   } catch (e) { setAuthError('Could not reach the server — try again later'); }
   finally { if (btn) btn.disabled = false; }
@@ -4397,7 +4405,7 @@ async function authSubmit() {
   btn.disabled = true;
   btn.textContent = isRegister ? 'Creating…' : 'Logging in…';
   try {
-    const body = isRegister ? { username, password, email } : { username, password };
+    const body = isRegister ? { username, password, email, origin: appOrigin() } : { username, password };
     const res = await fetch((settings.syncUrl || '').trim().replace(/\/+$/, '') + (isRegister ? '/api/register' : '/api/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Device': deviceName() },
