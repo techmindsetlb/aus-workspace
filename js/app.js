@@ -427,6 +427,16 @@ function requireEdit() {
   return true;
 }
 
+// Registered usernames from the server — used to restrict card assignees to real accounts.
+let KNOWN_USERS = [];
+async function refreshUsers() {
+  if (!SYNC.enabled) return;
+  try {
+    const res = await fetch(SYNC.url + '/api/users', { headers: authHeaders() });
+    if (res.ok) { const j = await res.json(); KNOWN_USERS = Array.isArray(j.users) ? j.users : []; }
+  } catch (e) { /* offline — keep last known list */ }
+}
+
 // ===== FOCUS TIMER STATE =====
 let timerState = {
   duration: 25 * 60,
@@ -1131,6 +1141,7 @@ async function syncPull() {
       if (!state.boards.some(b => b.id === id) && await pullBoard(id)) changed = true;
     }
     if (await pullWorkspace()) changed = true;
+    refreshUsers();
     setSyncState('synced', Date.now());
     renderSidebar();
     if (currentView === 'tasks') renderMain();
@@ -1984,7 +1995,12 @@ async function editCard(boardId, cardId) {
       <div class="form-g">
         <label class="form-l"><i class="fa-solid fa-user"></i> Assignees</label>
         <div class="cl-input-wrap">
-          <input class="form-i cl-input" id="editAssigneeInput" placeholder="Add a person…" onkeydown="if(event.key==='Enter')addAssignee()">
+          ${KNOWN_USERS.length ? `
+          <select class="form-i cl-input" id="editAssigneeInput" onchange="addAssignee()">
+            <option value="">Assign a user…</option>
+            ${KNOWN_USERS.filter(n => !(card.assignees || []).includes(n)).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}
+          </select>` : `
+          <input class="form-i cl-input" id="editAssigneeInput" placeholder="Add a person…" onkeydown="if(event.key==='Enter')addAssignee()">`}
           <button class="cl-add-btn" onclick="addAssignee()">+</button>
         </div>
         <div class="assignees-list" id="editAssigneesList"></div>
@@ -3259,8 +3275,14 @@ function addAssignee() {
   const name = inp.value.trim();
   if (!name) return;
   if (!editingAssignees.includes(name)) editingAssignees.push(name);
-  inp.value = '';
   renderAssigneesList('editAssigneesList');
+  if (inp.tagName === 'SELECT') {
+    // Rebuild the dropdown so already-assigned users can't be picked twice
+    const remaining = KNOWN_USERS.filter(n => !editingAssignees.includes(n));
+    inp.innerHTML = `<option value="">Assign a user…</option>` + remaining.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  } else {
+    inp.value = '';
+  }
 }
 function removeAssignee(i) {
   editingAssignees.splice(i, 1);

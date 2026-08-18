@@ -65,7 +65,7 @@ npx serve .
 - **↔️ Drag & Drop between Lists** — Drag a card onto another column to move it; drop on a list's empty space to append. A card dropped into a list named *Done* (or *Completed/Finished*) is marked done automatically
 - **⚡ Quick Add** — "Add a card" on every column creates a card in place, Trello-style
 - **🏷️ Colored Labels** — Trello-style label chips with a color picker + custom name
-- **👤 Assignees** — Add people to a card; avatars show on the card face
+- **👤 Assignees** — Assign cards to registered users only (picked from the account list); avatars show on the card face
 - **💬 Comments & Activity** — Comment thread on each card with timestamps
 - **🕘 Automatic Activity Log** — Every card creation, move between lists, done-toggle and edit is recorded automatically (Trello-style). See it per-card in the editor, or open the whole board's feed via the 🕘 button in the board header
 - **🔽 Filter Panel** — Filter a board by label, assignee, priority, or due date (overdue / today / next 7 days / no date) with a live count badge

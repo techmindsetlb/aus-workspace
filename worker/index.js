@@ -612,6 +612,16 @@ export default {
         return json({ ok: true, username: me.username, verified: !!me.verified, email: me.email || '', twofaEnabled: !!full?.twofa_secret });
       }
 
+      // ---------- USER DIRECTORY (for card assignees) ----------
+      if (path === '/api/users' && request.method === 'GET') {
+        await ensureTables(env);
+        const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+        const rows = q
+          ? await env.DB.prepare('SELECT username FROM users WHERE username LIKE ? ORDER BY username LIMIT 50').bind(q + '%').all()
+          : await env.DB.prepare('SELECT username FROM users ORDER BY username LIMIT 50').all();
+        return json({ users: (rows.results || []).map(r => r.username) });
+      }
+
       // ---------- 2FA management ----------
       if (path === '/api/2fa/enable' && request.method === 'POST') {
         await ensureTables(env);
