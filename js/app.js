@@ -1214,10 +1214,6 @@ async function pullAttachments() {
 }
 
 // ===== NAVIGATION =====
-function openPortfolio() {
-  window.open('https://abbassmokashar.github.io/website', '_blank');
-}
-
 function switchView(view) {
   currentView = view;
   document.querySelectorAll('.sidebar-nav-item').forEach(b => {
