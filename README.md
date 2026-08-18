@@ -18,6 +18,46 @@ Designed to match [abbassmokashar.github.io/website](https://abbassmokashar.gith
 > board — organize them into columns whenever you're ready. New boards start with
 > the classic **To Do → In Progress → Done** columns.
 
+## 📁 Project Structure
+
+```
+aus-workspace/
+├── index.html              # App shell — sidebar, auth screen, modals (UI is rendered by JS)
+├── css/
+│   └── style.css           # All styling — dark theme, mint gradient, responsive layout
+├── js/
+│   └── app.js              # The entire app — state, rendering, drag & drop, sync (~4,600 lines)
+├── worker/                 # Cloudflare Worker backend (accounts, cloud sync, attachments)
+│   ├── index.js            # API routes — auth, boards, shares, files, integrations, calendar
+│   ├── schema.sql          # D1 schema — users, sessions, boards, shares, integrations
+│   ├── wrangler.toml       # Worker config — name, D1 + KV bindings
+│   └── .gitignore          # Ignores .wrangler / node_modules
+└── .nojekyll               # Tells GitHub Pages to serve the site without Jekyll
+```
+
+The frontend is a **single-page app with zero build step** — plain HTML/CSS/JS, no npm install, no bundler. `js/app.js` holds all state, rendering and logic; `index.html` only provides the shell. The `worker/` folder is an optional backend that adds accounts, sharing, and cross-device sync.
+
+## 🚀 Getting Started
+
+The app is **local-first**: it works completely offline in the browser with no server. Cloud sync and accounts are optional extras on top.
+
+**Quickest way — just open it:**
+
+```bash
+# open index.html directly, or serve the folder locally:
+python -m http.server 8000     # then visit http://localhost:8000
+```
+
+or with Node:
+
+```bash
+npx serve .
+```
+
+**On the web:** host the folder on GitHub Pages (the included `.nojekyll` keeps Jekyll from touching it), Netlify, Cloudflare Pages, or any static host — no server-side code is required for the frontend to work.
+
+**Accounts & cloud sync (optional):** to enable login, sharing, and cross-device sync, deploy the `worker/` folder to Cloudflare Workers — see the **Cloud Sync & Accounts** section below.
+
 ## ✨ Trello-style Features
 
 - **📋 Lists (Columns) per Board** — Each board is a kanban: add, rename & delete lists (click `+ List` or the `…` on a list)
