@@ -83,7 +83,7 @@ npx serve .
 - **📎 Attachments** — Files saved in IndexedDB (images auto-compressed)
 - **✅ Checklists** — Subtasks with progress on each card
 - **📝 Rich Notes** — Bold, italic, lists, headings per task
-- **🔐 Accounts & Sharing** — Real username + password accounts (PBKDF2-hashed server-side) with session tokens. **Sign in with Google** is also supported. Share any board with colleagues by username — they see it in their sidebar and can edit together. The PIN lock is replaced by this login screen
+- **🔐 Accounts & Sharing** — Real username + password accounts (PBKDF2-hashed server-side) with session tokens. **Sign in with Google** is also supported. Share any board with colleagues by username — pick a role per person: **Editor** (can add/edit/move cards and lists) or **Viewer** (read-only — the app hides all editing controls and the server rejects writes). The PIN lock is replaced by this login screen
 - **🔔 Integrations** — Per-board Slack / Discord / Microsoft Teams webhooks + email alerts (card created, moved, assigned, due soon / overdue) — **Edit Board → Integrations**, with a test button
 - **📅 Google Calendar sync** — Connect your Google account once in **Customize → Google Calendar**; card due dates become all-day events in your calendar (toggle on/off, per user)
 - **🎨 Themes** — Midnight (default), Terminal, Deep Ocean, Light Slate

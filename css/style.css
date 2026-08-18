@@ -1320,8 +1320,18 @@ body::before {
 }
 .share-item .assignee-avatar { width: 20px; height: 20px; font-size: 10px; border-color: var(--surface-2); }
 .share-name { flex: 1; text-align: left; }
+.share-item .share-role {
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
 .share-item button { background: transparent; border: none; color: var(--text-faint); cursor: pointer; font-size: 11px; padding: 0; }
 .share-item button:hover { color: var(--red); }
+.share-role-select { flex: 0 0 auto; width: auto; max-width: 110px; }
 
 .lock-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 240px; margin: 0 auto; }
 

@@ -412,6 +412,21 @@ let currentView = 'tasks';
 let confirmCb = null;
 let focusHandler = null;
 
+// ===== BOARD ROLES (per-board: 'owner' | 'editor' | 'viewer') =====
+// boardId -> role, populated from the server on sync. Boards never seen on the
+// server (local / offline) are treated as owned, so fully editable.
+let boardRoles = {};
+function setBoardRole(boardId, role) { if (role) boardRoles[boardId] = role; }
+function activeBoardRole() {
+  const b = state.boards.find(x => x.id === activeBoardId);
+  return b ? (boardRoles[b.id] || 'owner') : 'owner';
+}
+function isViewer() { return activeBoardRole() === 'viewer'; }
+function requireEdit() {
+  if (isViewer()) { toast('🔒 This board is view-only for you', 'err'); return false; }
+  return true;
+}
+
 // ===== FOCUS TIMER STATE =====
 let timerState = {
   duration: 25 * 60,
@@ -626,6 +641,7 @@ function toggleFilterPanel() { filterOpen = !filterOpen; renderMain(); }
 
 // ===== ARCHIVE (recoverable, Trello-style) =====
 function archiveCard(boardId, cardId) {
+  if (boardRoles[boardId] === 'viewer') { toast('🔒 This board is view-only for you', 'err'); return; }
   const board = state.boards.find(b => b.id === boardId);
   if (!board) return;
   const found = findCardInBoard(board, cardId);
@@ -639,6 +655,7 @@ function archiveCard(boardId, cardId) {
   toast('📦 Card archived', 'ok');
 }
 function archiveListCards(listId) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const list = board.lists.find(l => l.id === listId);
@@ -673,16 +690,17 @@ function openArchive() {
                 <div class="archive-title">${esc(it.card.title)}</div>
                 <div class="archive-meta">From "${esc(it.fromList)}" · ${fmtCommentTime(it.at)}</div>
               </div>
+              ${isViewer() ? '' : `
               <div class="archive-actions">
                 <button class="btn btn-accent btn-sm" onclick="restoreArchivedCard(${i})"><i class="fa-solid fa-rotate-left"></i> Restore</button>
                 <button class="btn btn-ghost btn-sm" onclick="confirmDeleteArchived(${i})" title="Delete forever"><i class="fa-solid fa-trash-can"></i></button>
-              </div>
+              </div>`}
             </div>
           `).join('')}
         </div>
-        <div class="form-g" style="margin-top:12px">
+        ${isViewer() ? '' : `<div class="form-g" style="margin-top:12px">
           <button class="btn btn-ghost btn-sm" onclick="clearArchive()"><i class="fa-solid fa-trash-can"></i> Clear all archived</button>
-        </div>`
+        </div>`}`
       : '<div class="comment-empty">The archive is empty — archived cards are recoverable here.</div>'}
     </div>
     <div class="modal-f">
@@ -691,6 +709,7 @@ function openArchive() {
   `);
 }
 function restoreArchivedCard(i) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const items = board.archive || [];
@@ -708,6 +727,7 @@ function restoreArchivedCard(i) {
   toast('♻️ Card restored', 'ok');
 }
 function confirmDeleteArchived(i) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   const it = (board && board.archive ? board.archive : [])[i];
   if (!it) return;
@@ -722,6 +742,7 @@ function confirmDeleteArchived(i) {
   });
 }
 function clearArchive() {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const n = (board.archive || []).length;
@@ -741,6 +762,7 @@ function clearArchive() {
 
 // ===== COPY CARD / LIST =====
 async function copyCard(boardId, cardId) {
+  if (boardRoles[boardId] === 'viewer') { toast('🔒 This board is view-only for you', 'err'); return; }
   const board = state.boards.find(b => b.id === boardId);
   if (!board) return;
   const found = findCardInBoard(board, cardId);
@@ -781,6 +803,7 @@ async function copyCard(boardId, cardId) {
   toast('📄 Card copied', 'ok');
 }
 function copyList(listId) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const list = board.lists.find(l => l.id === listId);
@@ -978,6 +1001,7 @@ async function syncPush() {
     const meta = boardMeta();
     const now = Date.now();
     for (const board of state.boards) {
+      if (boardRoles[board.id] === 'viewer') continue; // view-only boards are never pushed back
       const at = Math.max(meta[board.id] || 0, now);
       const res = await fetch(SYNC.url + '/api/board?boardId=' + encodeURIComponent(board.id), {
         method: 'PUT',
@@ -1013,6 +1037,7 @@ async function pullBoard(boardId) {
   const j = await res.json();
   if (!j.data) return false;
   j.data.owner = j.owner || j.data.owner || '';
+  setBoardRole(boardId, j.role);
   const idx = state.boards.findIndex(b => b.id === boardId);
   if (idx === -1) state.boards.push(j.data);
   else state.boards[idx] = j.data;
@@ -1073,6 +1098,7 @@ async function syncPull() {
     if (res.status === 401) { onAuthExpired(); return; }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const j = await res.json();
+    (j.boards || []).forEach(b => setBoardRole(b.boardId, b.role));
     const remote = new Map((j.boards || []).map(b => [b.boardId, b]));
     let changed = false;
     let pruned = false;
@@ -1090,6 +1116,7 @@ async function syncPull() {
         if (!owned) {
           state.boards = state.boards.filter(b => b.id !== board.id);
           delete meta[board.id];
+          delete boardRoles[board.id];
           pruned = true;
           if (board.id === activeBoardId) activeBoardId = state.boards.length ? state.boards[0].id : null;
         }
@@ -1286,6 +1313,7 @@ function renderMain() {
   const q = searchQuery.toLowerCase().trim();
 
   const fields = board.fields || [];
+  const viewer = isViewer();
   const listsHTML = board.lists.map((list, li) => {
     let cards = list.cards || [];
     let hidden = 0;
@@ -1295,8 +1323,9 @@ function renderMain() {
     return `
       <div class="kanban-list" data-list-id="${list.id}">
         <div class="kanban-list-head">
-          <span class="kanban-list-title" title="Double-click to rename" ondblclick="renameList('${list.id}')">${esc(list.title)}</span>
+          <span class="kanban-list-title" title="${viewer ? '' : 'Double-click to rename'}" ${viewer ? '' : `ondblclick="renameList('${list.id}')"`}>${esc(list.title)}</span>
           <span class="kanban-list-count">${cards.length}</span>
+          ${viewer ? '' : `
           <div class="kanban-list-menu">
             <button class="kanban-list-menu-btn" onclick="toggleListMenu(event,'${list.id}')" title="List actions"><i class="fa-solid fa-ellipsis"></i></button>
             <div class="kanban-list-menu-pop" id="listMenu_${list.id}" style="display:none">
@@ -1305,12 +1334,13 @@ function renderMain() {
               <button onclick="renameList('${list.id}')"><i class="fa-solid fa-pen"></i> Rename list</button>
               <button onclick="delList('${list.id}')"><i class="fa-solid fa-trash-can"></i> Delete list</button>
             </div>
-          </div>
+          </div>`}
         </div>
         <div class="kanban-cards" data-list-id="${list.id}">
-          ${cards.length === 0 && !q && !filterActive() ? '<div class="kanban-empty">Drop cards here</div>' : ''}
+          ${cards.length === 0 && !q && !filterActive() ? '<div class="kanban-empty">' + (viewer ? 'No cards here' : 'Drop cards here') + '</div>' : ''}
           ${cards.map((c, i) => cardHTML(c, board.id, list, i, fields)).join('')}
         </div>
+        ${viewer ? '' : `
         <div class="kanban-add-card">
           <button class="kanban-add-card-btn" onclick="toggleQuickAdd('${list.id}')">
             ${hidden > 0 ? `<span class="kanban-hidden-count">${hidden} hidden</span>` : ''}
@@ -1323,7 +1353,7 @@ function renderMain() {
               <button class="btn btn-ghost btn-sm" onclick="toggleQuickAdd('${list.id}')">✕</button>
             </div>
           </div>
-        </div>
+        </div>`}
       </div>
     `;
   }).join('');
@@ -1339,12 +1369,12 @@ function renderMain() {
       </div>
       <div class="main-header-actions">
         <button class="btn btn-ghost btn-sm${filterActive() ? ' filter-on' : ''}" onclick="toggleFilterPanel()" title="Filter cards"><i class="fa-solid fa-filter"></i>${filterActive() ? ` <span class="filter-count">${filterCount()}</span>` : ''}</button>
-        <button class="btn btn-ghost btn-sm" onclick="addList()" title="Add a list (column)"><i class="fa-solid fa-plus"></i> List</button>
-        <button class="btn btn-accent btn-sm" onclick="addCard()"><i class="fa-solid fa-plus"></i> Add Task</button>
+        ${viewer ? '' : `<button class="btn btn-ghost btn-sm" onclick="addList()" title="Add a list (column)"><i class="fa-solid fa-plus"></i> List</button>
+        <button class="btn btn-accent btn-sm" onclick="addCard()"><i class="fa-solid fa-plus"></i> Add Task</button>`}
         <button class="btn btn-ghost btn-sm" onclick="openActivityFeed()" title="Board activity log"><i class="fa-solid fa-clock-rotate-left"></i></button>
         <button class="btn btn-ghost btn-sm" onclick="openArchive()" title="Archive — recover deleted cards"><i class="fa-solid fa-box-archive"></i>${(board.archive || []).length ? ` <span class="filter-count">${board.archive.length}</span>` : ''}</button>
-        <button class="btn btn-ghost btn-sm" onclick="editBoard()"><i class="fa-solid fa-pen"></i></button>
-        <button class="btn btn-ghost btn-sm" onclick="delBoard()"><i class="fa-solid fa-trash-can"></i></button>
+        ${viewer ? '' : `<button class="btn btn-ghost btn-sm" onclick="editBoard()"><i class="fa-solid fa-pen"></i></button>
+        <button class="btn btn-ghost btn-sm" onclick="delBoard()"><i class="fa-solid fa-trash-can"></i></button>`}
       </div>
     </div>
     ${filterOpen ? filterPanelHTML(board) : ''}
@@ -1358,20 +1388,21 @@ function renderMain() {
         <div class="empty-state">
           <div class="empty-state-icon">📋</div>
           <div class="empty-state-text">No lists yet</div>
-          <div class="empty-state-sub">Add your first list to start organizing cards 🚀</div>
+          ${viewer ? '' : '<div class="empty-state-sub">Add your first list to start organizing cards 🚀</div>'}
         </div>
       ` : `
         <div class="kanban" id="kanban">
           ${listsHTML}
+          ${viewer ? '' : `
           <div class="kanban-list kanban-add-list">
             <button class="kanban-add-list-btn" onclick="addList()"><i class="fa-solid fa-plus"></i> Add another list</button>
-          </div>
+          </div>`}
         </div>
       `}
     </div>
   `;
 
-  if (!q && !filterActive()) bindDragDrop();
+  if (!q && !filterActive() && !viewer) bindDragDrop();
   fillCardCovers();
 }
 
@@ -1406,6 +1437,7 @@ function clearSearch() {
 }
 
 function cardHTML(c, boardId, list, idx, fields) {
+  const viewer = isViewer();
   const done = cardIsDone(c, list);
   const tags = c.tags?.length ? c.tags.map(t => `<span class="card-tag ${t}">${TAG_LABELS[t]||t}</span>`).join('') : '';
   const prio = c.prio === 'high' ? '🔴 High' : c.prio === 'medium' ? '🟡 Med' : c.prio === 'low' ? '🟢 Low' : '';
@@ -1445,10 +1477,10 @@ function cardHTML(c, boardId, list, idx, fields) {
   }
 
   return `
-    <div class="card${done ? ' done' : ''}" draggable="true" data-id="${c.id}" data-list-id="${list ? list.id : ''}" style="animation-delay:${idx*0.05}s" onclick="editCard('${boardId}','${c.id}')">
+    <div class="card${done ? ' done' : ''}" draggable="${viewer ? 'false' : 'true'}" data-id="${c.id}" data-list-id="${list ? list.id : ''}" style="animation-delay:${idx*0.05}s" onclick="${viewer ? `viewCard('${boardId}','${c.id}')` : `editCard('${boardId}','${c.id}')`}">
       ${coverHTML}
       <div class="card-inner">
-        <div class="card-check${done?' done':''}" onclick="event.stopPropagation();toggleDone('${boardId}','${c.id}')"></div>
+        ${viewer ? '' : `<div class="card-check${done?' done':''}" onclick="event.stopPropagation();toggleDone('${boardId}','${c.id}')"></div>`}
         <div class="card-body">
           ${labels}
           <div class="card-title">${esc(c.title)}</div>
@@ -1465,12 +1497,13 @@ function cardHTML(c, boardId, list, idx, fields) {
           ${cfChips ? `<div class="card-cf">${cfChips}</div>` : ''}
           ${assignees}
         </div>
+        ${viewer ? '' : `
         <div class="card-actions">
           <button class="card-action-btn" onclick="event.stopPropagation();editCard('${boardId}','${c.id}')" title="Edit"><i class="fa-regular fa-pen-to-square"></i></button>
           <button class="card-action-btn" onclick="event.stopPropagation();copyCard('${boardId}','${c.id}')" title="Copy card"><i class="fa-regular fa-clone"></i></button>
           <button class="card-action-btn" onclick="event.stopPropagation();archiveCard('${boardId}','${c.id}')" title="Archive card"><i class="fa-solid fa-box-archive"></i></button>
           <button class="card-action-btn del" onclick="event.stopPropagation();delCard('${boardId}','${c.id}')" title="Delete"><i class="fa-regular fa-trash-can"></i></button>
-        </div>
+        </div>`}
       </div>
     </div>
   `;
@@ -1622,6 +1655,7 @@ function boardDrop(e) {
 
 function moveCardToBoard(cardId, srcBoardId, targetBoardId) {
   if (!cardId || !srcBoardId || !targetBoardId || srcBoardId === targetBoardId) return false;
+  if (boardRoles[srcBoardId] === 'viewer' || boardRoles[targetBoardId] === 'viewer') { toast('🔒 A view-only board is involved', 'err'); return false; }
   const srcBoard = state.boards.find(b => b.id === srcBoardId);
   const dstBoard = state.boards.find(b => b.id === targetBoardId);
   if (!srcBoard || !dstBoard || !dstBoard.lists.length) return false;
@@ -1646,6 +1680,7 @@ function moveCardToBoard(cardId, srcBoardId, targetBoardId) {
 // Checking the circle moves the card to a "Done"-named list (if one exists);
 // unchecking moves it back to the first non-done list.
 function toggleDone(boardId, cardId) {
+  if (!requireEdit()) return;
   const b = state.boards.find(x => x.id === boardId);
   if (!b) return;
   const found = findCardInBoard(b, cardId);
@@ -1686,6 +1721,7 @@ function toggleDone(boardId, cardId) {
 // ===== ADD CARD =====
 let addCardListId = null;
 function addCard(listId) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   addCardListId = listId || null;
@@ -1974,6 +2010,54 @@ async function editCard(boardId, cardId) {
   renderCommentsList('editCommentsList');
 }
 
+// Read-only card view for viewers — shows everything, edits nothing.
+async function viewCard(boardId, cardId) {
+  const board = state.boards.find(b => b.id === boardId);
+  if (!board) return;
+  const found = findCardInBoard(board, cardId);
+  if (!found) return;
+  const card = found.card;
+  editingComments = JSON.parse(JSON.stringify(card.comments || []));
+  editingActivity = JSON.parse(JSON.stringify(card.activity || []));
+  const tags = (card.tags || []).map(t => `<span class="card-tag ${t}">${TAG_LABELS[t] || t}</span>`).join('');
+  const labels = (card.labels || []).length ? `<div class="form-g"><label class="form-l">Labels</label><div class="card-labels">${(card.labels || []).map(l => `<span class="card-label" style="background:${l.color}22;color:${l.color};border-color:${l.color}66">${esc(l.name)}</span>`).join('')}</div></div>` : '';
+  const assignees = (card.assignees || []).length ? `<div class="form-g"><label class="form-l">Assignees</label><div class="card-assignees">${(card.assignees || []).map(n => `<span class="assignee-avatar" style="background:${avatarColor(n)}" title="${esc(n)}">${esc(avatarInitial(n))}</span>`).join('')}</div></div>` : '';
+  const prio = card.prio === 'high' ? '🔴 High' : card.prio === 'medium' ? '🟡 Medium' : card.prio === 'low' ? '🟢 Low' : '';
+  const due = card.due ? `<span class="card-due">📅 ${card.due}</span>` : '';
+  const meta = (prio || due || tags) ? `<div class="form-g"><label class="form-l">Details</label><div class="card-meta">${prio ? `<span class="card-priority">${prio}</span>` : ''}${due}${tags}</div></div>` : '';
+  const checklist = (card.checklist || []).length ? (() => {
+    const d = card.checklist.filter(i => i.done).length;
+    return `<div class="form-g"><label class="form-l">Checklist · ${d}/${card.checklist.length}</label><div class="cl-list">${card.checklist.map(i => `<div class="cl-item${i.done ? ' done' : ''}"><div class="cl-check${i.done ? ' done' : ''}"></div><span class="cl-text">${esc(i.text)}</span></div>`).join('')}</div></div>`;
+  })() : '';
+  const cf = (board.fields || []).length ? (() => {
+    const chips = board.fields.map(f => {
+      const v = (card.fieldValues || {})[f.id];
+      return (v === undefined || v === null || v === '') ? '' : `<span class="cf-chip" title="${esc(f.name)}">${esc(f.name)}: ${esc(v)}</span>`;
+    }).filter(Boolean).join('');
+    return chips ? `<div class="form-g"><label class="form-l">Custom Fields</label><div class="card-cf">${chips}</div></div>` : '';
+  })() : '';
+  const files = (card.files || []).length ? `<div class="form-g"><label class="form-l">Attachments</label><button class="btn btn-ghost btn-sm" onclick="viewCardFiles('${boardId}','${cardId}')"><i class="fa-solid fa-paperclip"></i> ${card.files.length} file${card.files.length > 1 ? 's' : ''}</button></div>` : '';
+  showModal(`
+    <div class="modal-h">
+      <div class="modal-h-title">📋 ${esc(card.title)}</div>
+      <button class="modal-close" onclick="closeModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="modal-b">
+      ${card.notes ? `<div class="form-g"><label class="form-l">Notes</label><div class="card-notes-preview">${card.notes}</div></div>` : ''}
+      ${meta}${labels}${assignees}${checklist}${cf}${files}
+      <div class="form-g">
+        <label class="form-l">Comments &amp; Activity</label>
+        <div class="comments-list" id="viewCommentsList"></div>
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn btn-ghost" onclick="closeModal()">Close</button>
+    </div>
+  `);
+  renderCommentsList('viewCommentsList');
+  document.querySelectorAll('#viewCommentsList .comment-del').forEach(b => b.remove());
+}
+
 async function viewCardFiles(boardId, cardId) {
   const files = await getFilesByCardId(cardId);
   if (!files.length) return;
@@ -2074,6 +2158,7 @@ function removeExistingFile(boardId, cardId, fileId) {
 }
 
 async function saveEdit(boardId, cardId) {
+  if (boardRoles[boardId] === 'viewer') { toast('🔒 This board is view-only for you', 'err'); return; }
   const board = state.boards.find(b => b.id === boardId);
   if (!board) return;
   const found = findCardInBoard(board, cardId);
@@ -2160,6 +2245,7 @@ async function saveEdit(boardId, cardId) {
 
 // ===== DELETE CARD =====
 function delCard(boardId, cardId) {
+  if (boardRoles[boardId] === 'viewer') { toast('🔒 This board is view-only for you', 'err'); return; }
   const board = state.boards.find(b => b.id === boardId);
   if (!board) return;
   const found = findCardInBoard(board, cardId);
@@ -2591,6 +2677,7 @@ function saveNewBoard() {
 }
 
 async function editBoard() {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   editingFields = JSON.parse(JSON.stringify(board.fields || []));
@@ -2645,6 +2732,10 @@ async function editBoard() {
         <label class="form-l"><i class="fa-solid fa-user-group"></i> Share Board</label>
         <div class="cl-input-wrap">
           <input class="form-i cl-input" id="shareUsername" placeholder="Username to share with…" onkeydown="if(event.key==='Enter')shareBoardWith()">
+          <select class="form-i share-role-select" id="shareRole" title="Role for the new member">
+            <option value="editor">Editor</option>
+            <option value="viewer">Viewer</option>
+          </select>
           <button class="cl-add-btn" onclick="shareBoardWith()">+</button>
         </div>
         <div class="share-list" id="shareList"></div>
@@ -2742,13 +2833,32 @@ async function fetchBoardShares(boardId) {
 function renderShareList(listId, shares) {
   const el = document.getElementById(listId);
   if (!el) return;
-  el.innerHTML = shares.length ? shares.map(u => `
+  el.innerHTML = shares.length ? shares.map(u => {
+    const name = u.username || u;
+    const role = u.role || 'editor';
+    return `
     <div class="share-item">
-      <span class="assignee-avatar" style="background:${avatarColor(u)}">${esc(avatarInitial(u))}</span>
-      <span class="share-name">${esc(u)}</span>
-      <button onclick="removeShare('${esc(u)}')" title="Unshare"><i class="fa-solid fa-xmark"></i></button>
+      <span class="assignee-avatar" style="background:${avatarColor(name)}">${esc(avatarInitial(name))}</span>
+      <span class="share-name">${esc(name)}</span>
+      <select class="share-role" onchange="setShareRole('${esc(name)}', this.value)" title="Role">
+        <option value="editor"${role === 'editor' ? ' selected' : ''}>Editor</option>
+        <option value="viewer"${role === 'viewer' ? ' selected' : ''}>Viewer</option>
+      </select>
+      <button onclick="removeShare('${esc(name)}')" title="Unshare"><i class="fa-solid fa-xmark"></i></button>
     </div>
-  `).join('') : '<div class="comment-empty">Not shared with anyone yet.</div>';
+  `;
+  }).join('') : '<div class="comment-empty">Not shared with anyone yet.</div>';
+}
+async function setShareRole(username, role) {
+  const board = state.boards.find(b => b.id === activeBoardId);
+  if (!board) return;
+  const res = await fetch(SYNC.url + '/api/share', {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ boardId: board.id, username, role })
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { toast(j.error || 'Could not update role', 'err'); renderShareList('shareList', await fetchBoardShares(board.id)); return; }
+  toast('👥 ' + username + ' is now ' + (role === 'viewer' ? 'a Viewer' : 'an Editor'), 'ok');
 }
 async function shareBoardWith() {
   const inp = document.getElementById('shareUsername');
@@ -2757,15 +2867,16 @@ async function shareBoardWith() {
   if (!username) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
+  const role = document.getElementById('shareRole')?.value === 'viewer' ? 'viewer' : 'editor';
   try {
     const res = await fetch(SYNC.url + '/api/share', {
       method: 'POST', headers: authHeaders(),
-      body: JSON.stringify({ boardId: board.id, username })
+      body: JSON.stringify({ boardId: board.id, username, role })
     });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) { toast(j.error || 'Share failed', 'err'); return; }
     inp.value = '';
-    toast('👥 Shared with ' + username, 'ok');
+    toast('👥 Shared with ' + username + ' (' + (role === 'viewer' ? 'Viewer' : 'Editor') + ')', 'ok');
     renderShareList('shareList', await fetchBoardShares(board.id));
   } catch (e) { toast('Share failed: ' + e.message, 'err'); }
 }
@@ -2785,6 +2896,7 @@ function selBoardBg(el) {
 }
 
 function saveEditBoard() {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const name = document.getElementById('editBoardName').value.trim();
@@ -2801,6 +2913,7 @@ function saveEditBoard() {
 }
 
 function delBoard() {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   if (board.owner && board.owner !== AUTH.username) { toast('Only the owner can delete a shared board', 'err'); return; }
@@ -2819,6 +2932,7 @@ function delBoard() {
 
 // ===== LISTS (Trello columns) =====
 function addList() {
+  if (!requireEdit()) return;
   showModal(`
     <div class="modal-h">
       <div class="modal-h-title">📋 New List</div>
@@ -2839,6 +2953,7 @@ function addList() {
 }
 
 function saveNewList() {
+  if (!requireEdit()) return;
   const name = document.getElementById('newListName').value.trim();
   if (!name) { toast('Please enter a name!', 'err'); return; }
   const board = state.boards.find(b => b.id === activeBoardId);
@@ -2851,6 +2966,7 @@ function saveNewList() {
 }
 
 function renameList(listId) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const list = board.lists.find(l => l.id === listId);
@@ -2875,6 +2991,7 @@ function renameList(listId) {
 }
 
 function saveRenameList(listId) {
+  if (!requireEdit()) return;
   const name = document.getElementById('renameListName').value.trim();
   if (!name) { toast('Name cannot be empty!', 'err'); return; }
   const board = state.boards.find(b => b.id === activeBoardId);
@@ -2889,6 +3006,7 @@ function saveRenameList(listId) {
 }
 
 function delList(listId) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const list = board.lists.find(l => l.id === listId);
@@ -2963,6 +3081,7 @@ function toggleQuickAdd(listId) {
 }
 
 function quickAddCard(listId) {
+  if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   const list = board.lists.find(l => l.id === listId);
@@ -3043,6 +3162,7 @@ function addChecklistItem(inputId, listId) {
 }
 
 function toggleClItem(el) {
+  if (!requireEdit()) return;
   el.classList.toggle('done');
   el.closest('.cl-item').classList.toggle('done');
 }
@@ -3154,6 +3274,7 @@ function renderAssigneesList(listId) {
   ).join('') : '';
 }
 function addComment() {
+  if (!requireEdit()) return;
   const inp = document.getElementById('editCommentInput');
   if (!inp) return;
   const text = inp.value.trim();

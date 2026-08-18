@@ -106,6 +106,7 @@ async function ensureTables(env) {
     'ALTER TABLE users ADD COLUMN twofa_secret TEXT',
     'ALTER TABLE sessions ADD COLUMN device TEXT',
     'ALTER TABLE sessions ADD COLUMN last_seen INTEGER',
+    "ALTER TABLE board_shares ADD COLUMN role TEXT NOT NULL DEFAULT 'editor'",
   ];
   for (const sql of alters) {
     try { await env.DB.prepare(sql).run(); } catch (e) { /* column already exists */ }
@@ -300,14 +301,15 @@ async function issueToken(env, userId, device) {
   return token;
 }
 
-// Is `username` allowed to access this board (owner or shared)?
-async function boardAllowed(request, env, boardId, userId, username) {
+// What role does `username` have on this board?
+// Returns 'owner' | 'editor' | 'viewer', false when no access, null when the board doesn't exist.
+async function boardRole(request, env, boardId, userId, username) {
   const row = await env.DB.prepare('SELECT owner_id FROM boards WHERE board_id = ?').bind(boardId).first();
   if (!row) return null;
-  if (row.owner_id === userId) return row.owner_id;
-  const share = await env.DB.prepare('SELECT 1 FROM board_shares WHERE board_id = ? AND shared_with = ?')
+  if (row.owner_id === userId) return 'owner';
+  const share = await env.DB.prepare('SELECT role FROM board_shares WHERE board_id = ? AND shared_with = ?')
     .bind(boardId, username).first();
-  return share ? row.owner_id : false;
+  return share ? (share.role || 'editor') : false;
 }
 
 export default {
@@ -691,13 +693,14 @@ export default {
       // ---------- BOARDS ----------
       if (path === '/api/boards' && request.method === 'GET') {
         const rows = await env.DB.prepare(
-          `SELECT DISTINCT b.board_id, b.owner_id, b.updated_at, u.username AS owner
+          `SELECT DISTINCT b.board_id, b.owner_id, b.updated_at, u.username AS owner,
+                  CASE WHEN b.owner_id = ? THEN 'owner' ELSE COALESCE(s.role, 'editor') END AS role
            FROM boards b
            JOIN users u ON u.id = b.owner_id
-           LEFT JOIN board_shares s ON s.board_id = b.board_id
+           LEFT JOIN board_shares s ON s.board_id = b.board_id AND s.shared_with = ?
            WHERE b.owner_id = ? OR s.shared_with = ?`
-        ).bind(me.id, me.username).all();
-        return json({ boards: (rows.results || []).map(r => ({ boardId: r.board_id, owner: r.owner, updatedAt: r.updated_at })) });
+        ).bind(me.id, me.username, me.id, me.username).all();
+        return json({ boards: (rows.results || []).map(r => ({ boardId: r.board_id, owner: r.owner, updatedAt: r.updated_at, role: r.role })) });
       }
 
       if (path === '/api/board') {
@@ -709,12 +712,12 @@ export default {
             `SELECT b.data, b.updated_at, u.username AS owner
              FROM boards b JOIN users u ON u.id = b.owner_id WHERE b.board_id = ?`
           ).bind(boardId).first();
-          if (!row) return json({ data: null, updatedAt: null, owner: null });
-          const allowed = await boardAllowed(request, env, boardId, me.id, me.username);
-          if (!allowed) return json({ error: 'No access to this board' }, 403);
+          if (!row) return json({ data: null, updatedAt: null, owner: null, role: null });
+          const role = await boardRole(request, env, boardId, me.id, me.username);
+          if (!role) return json({ error: 'No access to this board' }, 403);
           let data = null;
           try { data = JSON.parse(row.data); } catch (e) { /* corrupted */ }
-          return json({ data, updatedAt: row.updated_at, owner: row.owner });
+          return json({ data, updatedAt: row.updated_at, owner: row.owner, role });
         }
 
         if (request.method === 'PUT') {
@@ -725,8 +728,9 @@ export default {
           }
           const existing = await env.DB.prepare('SELECT owner_id, updated_at FROM boards WHERE board_id = ?').bind(boardId).first();
           if (existing) {
-            const allowed = await boardAllowed(request, env, boardId, me.id, me.username);
-            if (!allowed) return json({ error: 'No access to this board' }, 403);
+            const role = await boardRole(request, env, boardId, me.id, me.username);
+            if (!role) return json({ error: 'No access to this board' }, 403);
+            if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
             if (existing.updated_at > updatedAt) return json({ rejected: true, serverUpdatedAt: existing.updated_at });
             await env.DB.prepare('UPDATE boards SET data = ?, updated_at = ? WHERE board_id = ?')
               .bind(JSON.stringify(data), updatedAt, boardId).run();
@@ -760,10 +764,10 @@ export default {
       if (path === '/api/shares' && request.method === 'GET') {
         const boardId = url.searchParams.get('boardId') || '';
         if (!BOARD_ID_RE.test(boardId)) return json({ error: 'invalid boardId' }, 400);
-        const allowed = await boardAllowed(request, env, boardId, me.id, me.username);
-        if (!allowed) return json({ error: 'No access to this board' }, 403);
-        const rows = await env.DB.prepare('SELECT shared_with FROM board_shares WHERE board_id = ?').bind(boardId).all();
-        return json({ shares: (rows.results || []).map(r => r.shared_with) });
+        const role = await boardRole(request, env, boardId, me.id, me.username);
+        if (!role) return json({ error: 'No access to this board' }, 403);
+        const rows = await env.DB.prepare('SELECT shared_with, role FROM board_shares WHERE board_id = ?').bind(boardId).all();
+        return json({ shares: (rows.results || []).map(r => ({ username: r.shared_with, role: r.role || 'editor' })) });
       }
 
       if (path === '/api/share' && request.method === 'POST') {
@@ -776,10 +780,12 @@ export default {
         if (board.owner_id !== me.id) return json({ error: 'Only the owner can share this board' }, 403);
         const target = await env.DB.prepare('SELECT username FROM users WHERE username = ?').bind(username).first();
         if (!target) return json({ error: `No user named "${username}"` }, 404);
+        const role = body?.role === 'viewer' ? 'viewer' : 'editor';
         await env.DB.prepare(
-          'INSERT OR IGNORE INTO board_shares (board_id, owner_id, shared_with) VALUES (?, ?, ?)'
-        ).bind(boardId, me.id, username).run();
-        return json({ ok: true });
+          `INSERT INTO board_shares (board_id, owner_id, shared_with, role) VALUES (?, ?, ?, ?)
+           ON CONFLICT(board_id, shared_with) DO UPDATE SET role = excluded.role`
+        ).bind(boardId, me.id, username, role).run();
+        return json({ ok: true, role });
       }
 
       if (path === '/api/share' && request.method === 'DELETE') {
@@ -823,11 +829,12 @@ export default {
         const boardId = url.searchParams.get('boardId') || '';
         const id = url.searchParams.get('id') || '';
         if (!BOARD_ID_RE.test(boardId) || !FILE_ID_RE.test(id)) return json({ error: 'invalid boardId or id' }, 400);
-        const allowed = await boardAllowed(request, env, boardId, me.id, me.username);
-        if (!allowed) return json({ error: 'No access to this board' }, 403);
+        const role = await boardRole(request, env, boardId, me.id, me.username);
+        if (!role) return json({ error: 'No access to this board' }, 403);
         const kvKey = `${boardId}/${id}`;
 
         if (request.method === 'PUT') {
+          if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
           const type = request.headers.get('Content-Type') || 'application/octet-stream';
           const buf = await request.arrayBuffer();
           await env.FILES.put(kvKey, buf, { metadata: { type } });
@@ -843,6 +850,7 @@ export default {
         }
 
         if (request.method === 'DELETE') {
+          if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
           await env.FILES.delete(kvKey);
           return json({ ok: true });
         }
@@ -895,8 +903,9 @@ export default {
         const boardId = String(body?.boardId || '');
         const type = String(body?.type || '');
         if (!BOARD_ID_RE.test(boardId) || !EVENT_ICONS[type]) return json({ error: 'invalid boardId or type' }, 400);
-        const allowed = await boardAllowed(request, env, boardId, me.id, me.username);
-        if (!allowed) return json({ error: 'No access to this board' }, 403);
+        const role = await boardRole(request, env, boardId, me.id, me.username);
+        if (!role) return json({ error: 'No access to this board' }, 403);
+        if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
         await ensureTables(env);
         const cfg = await env.DB.prepare('SELECT * FROM board_integrations WHERE board_id = ?').bind(boardId).first();
         if (!cfg) return json({ ok: true, delivered: {} });
@@ -946,8 +955,9 @@ export default {
         const boardId = String(body?.boardId || '');
         const cardId = String(body?.cardId || '');
         if (!BOARD_ID_RE.test(boardId) || !BOARD_ID_RE.test(cardId)) return json({ error: 'invalid boardId or cardId' }, 400);
-        const allowed = await boardAllowed(request, env, boardId, me.id, me.username);
-        if (!allowed) return json({ error: 'No access to this board' }, 403);
+        const role = await boardRole(request, env, boardId, me.id, me.username);
+        if (!role) return json({ error: 'No access to this board' }, 403);
+        if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
         await ensureTables(env);
         const tok = await env.DB.prepare('SELECT refresh_token FROM calendar_tokens WHERE user_id = ?').bind(me.id).first();
         if (!tok) return json({ error: 'Calendar not connected' }, 400);

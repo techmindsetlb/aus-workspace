@@ -44,10 +44,12 @@ CREATE TABLE IF NOT EXISTS boards (
 );
 
 -- Who a board is shared with (shared_with = target username).
+-- role: 'editor' (can edit cards/lists) or 'viewer' (read-only).
 CREATE TABLE IF NOT EXISTS board_shares (
   board_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   shared_with TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'editor',
   PRIMARY KEY (board_id, shared_with)
 );
 
