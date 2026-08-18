@@ -1,4 +1,4 @@
-# 🚀 Abbass Workspace — Trello-style (test copy)
+# 🚀 AUS Workspace — Trello-style (test copy)
 
 > ⚠️ **This is a test copy.** It uses its own storage keys (`abbass-workspace-trello`,
 > `abbass-settings-trello`, …) so it **never touches the data of the original app**.
@@ -183,7 +183,7 @@ Email alerts are sent through [Resend](https://resend.com) (free tier: 100/day):
 
 ```bash
 npx wrangler secret put RESEND_API_KEY      # e.g. re_xxxxxxxx
-npx wrangler secret put NOTIFY_EMAIL_FROM   # e.g. "Abbass Workspace <noreply@yourdomain.com>"
+npx wrangler secret put NOTIFY_EMAIL_FROM   # e.g. "AUS Workspace <noreply@yourdomain.com>"
 npx wrangler deploy
 ```
 

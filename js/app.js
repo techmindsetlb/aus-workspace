@@ -1,5 +1,5 @@
 /* =============================================================
-   ABBASS WORKSPACE (TRELLO-STYLE) - Personal Dev Task Manager
+   AUS WORKSPACE (TRELLO-STYLE) - Personal Dev Task Manager
    Features: Trello-style boards with lists, Calendar, Focus Timer, Accounts + sharing
    Design DNA: abbassmokashar.github.io/website
    Note: this is a separate test copy - storage keys are prefixed
@@ -1244,7 +1244,7 @@ function renderSidebarHeader() {
   h.innerHTML = `
     <div class="sidebar-title">
       ${iconHtml ? `<span>${iconHtml}</span>` : ''}
-      <span class="sidebar-title-text">Abbass Workspace</span>
+      <span class="sidebar-title-text">AUS Workspace</span>
     </div>
     <div class="sidebar-sub">${esc(settings.quote)}</div>
     <div class="sidebar-sync" id="syncStatus" onclick="openSettings()" title="Sync settings — click to manage"></div>
@@ -2210,7 +2210,7 @@ function openSettings() {
         <label class="form-l"><i class="fa-regular fa-face-smile"></i> Logo Style</label>
         <div class="logo-style-grid">
           <div class="logo-opt${settings.logoStyle==='emoji-name'?' sel':''}" onclick="selLogo(this,'emoji-name')">
-            ${THEMES[settings.theme]?.icon || '🚀'} Abbass<span class="logo-opt-label">Icon + Name</span>
+            ${THEMES[settings.theme]?.icon || '🚀'} AUS<span class="logo-opt-label">Icon + Name</span>
           </div>
           <div class="logo-opt${settings.logoStyle==='text'?' sel':''}" onclick="selLogo(this,'text')">
             📝<span class="logo-opt-label">Text Only</span>
@@ -3197,7 +3197,7 @@ function renderCommentsList(listId) {
       <span class="comment-avatar">A</span>
       <div class="comment-body">
         <div class="comment-text">${esc(it.text)}</div>
-        <div class="comment-meta">Abbass · ${fmtCommentTime(it.at)}</div>
+        <div class="comment-meta">${esc(AUTH.username || 'AUS')} · ${fmtCommentTime(it.at)}</div>
       </div>
       <button class="comment-del" onclick="delComment('${it.id}')" title="Delete comment"><i class="fa-regular fa-trash-can"></i></button>
     </div>`
@@ -3206,7 +3206,7 @@ function renderCommentsList(listId) {
       <span class="activity-icon"><i class="fa-solid fa-clock-rotate-left"></i></span>
       <div class="comment-body">
         <div class="activity-text">${esc(it.text)}</div>
-        <div class="comment-meta">Abbass · ${fmtCommentTime(it.at)}</div>
+        <div class="comment-meta">${esc(AUTH.username || 'AUS')} · ${fmtCommentTime(it.at)}</div>
       </div>
     </div>`
   ).join('') : '<div class="comment-empty">No activity yet — moves and edits show up here automatically.</div>';
@@ -3712,7 +3712,7 @@ function renderFocus() {
       </div>
 
       <div class="focus-motivation" id="focusMotivation">
-        ${timerState.completed ? '🚀 Liftoff! Mission accomplished, Abbass! 🎉' : MOTIVATIONS[quoteIndex]}
+        ${timerState.completed ? '🚀 Liftoff! Mission accomplished, ' + (AUTH.username || '') + '! 🎉' : MOTIVATIONS[quoteIndex]}
       </div>
 
       <div class="focus-controls">
@@ -4148,7 +4148,7 @@ function completeTimer() {
 
   setTimeout(() => {
     const msg = document.getElementById('focusMotivation');
-    if (msg) msg.textContent = '🚀 Liftoff! Mission accomplished, Abbass! 🎉';
+    if (msg) msg.textContent = '🚀 Liftoff! Mission accomplished, ' + (AUTH.username || '') + '! 🎉';
   }, 100);
 }
 
@@ -4561,7 +4561,7 @@ function initApp(showToast = true) {
   updateLicenseBadge();
   switchView('tasks');
   if (showToast) {
-    toast('🚀 Welcome back, Abbass!', 'ok');
+    toast('🚀 Welcome back, ' + (AUTH.username || '') + '!', 'ok');
     checkLicenseAlerts(true);
     requestNotificationPermission();
     checkDueReminders(true);

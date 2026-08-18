@@ -1,5 +1,5 @@
 /**
- * Abbass Workspace — Accounts + Sync Worker
+ * AUS Workspace — Accounts + Sync Worker
  *
  * User accounts (username + password) with server-side PBKDF2 hashing and
  * bearer-token sessions. Data syncs per board (last-write-wins per board) and
@@ -176,7 +176,7 @@ async function sendWebhook(url, type, msg) {
   if (type === 'discord') body = JSON.stringify({ content: msg });
   else if (type === 'teams') body = JSON.stringify({
     '@type': 'MessageCard', '@context': 'https://schema.org/extensions',
-    summary: msg, title: 'Abbass Workspace', text: msg,
+    summary: msg, title: 'AUS Workspace', text: msg,
   });
   else body = JSON.stringify({ text: msg }); // slack + generic
   const res = await fetch(url, { method: 'POST', headers, body });
@@ -186,7 +186,7 @@ async function sendWebhook(url, type, msg) {
 async function sendEmail(env, to, subject, text) {
   const key = env.RESEND_API_KEY;
   if (!key) return false;
-  const from = env.NOTIFY_EMAIL_FROM || 'Abbass Workspace <onboarding@resend.dev>';
+  const from = env.NOTIFY_EMAIL_FROM || 'AUS Workspace <onboarding@resend.dev>';
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
@@ -350,7 +350,7 @@ export default {
         let verifySent = false;
         if (email) {
           const t = await issueAuthToken(env, id, 'verify', isValidHttpUrl(storeOrigin) ? storeOrigin : null, 24 * 3600 * 1000);
-          verifySent = await sendEmail(env, email, 'Verify your Abbass Workspace account', `Hi ${username},\n\nConfirm your email to finish creating your account:\n${url.origin}/api/verify?token=${t}\n\nThis link expires in 24 hours. — Abbass Workspace`);
+          verifySent = await sendEmail(env, email, 'Verify your AUS Workspace account', `Hi ${username},\n\nConfirm your email to finish creating your account:\n${url.origin}/api/verify?token=${t}\n\nThis link expires in 24 hours. — AUS Workspace`);
         }
         const token = await issueToken(env, id, device);
         return json({ ok: true, token, username, verifyEmail: email ? !verifySent : false, verifySent });
@@ -405,7 +405,7 @@ export default {
         const user = await env.DB.prepare('SELECT id, username, email FROM users WHERE username = ?').bind(username).first();
         if (user && user.email && !user.verified) {
           const t = await issueAuthToken(env, user.id, 'verify', isValidHttpUrl(callbackOrigin(body, originOf)) ? callbackOrigin(body, originOf) : null, 24 * 3600 * 1000);
-          await sendEmail(env, user.email, 'Verify your Abbass Workspace account', `Hi ${user.username},\n\nConfirm your email to finish creating your account:\n${url.origin}/api/verify?token=${t}\n\nThis link expires in 24 hours. — Abbass Workspace`);
+          await sendEmail(env, user.email, 'Verify your AUS Workspace account', `Hi ${user.username},\n\nConfirm your email to finish creating your account:\n${url.origin}/api/verify?token=${t}\n\nThis link expires in 24 hours. — AUS Workspace`);
         }
         return json({ ok: true }); // always ok (no user enumeration)
       }
@@ -418,7 +418,7 @@ export default {
         const user = await env.DB.prepare('SELECT id, username, email FROM users WHERE username = ?').bind(username).first();
         if (user && user.email) {
           const t = await issueAuthToken(env, user.id, 'reset', isValidHttpUrl(callbackOrigin(body, originOf)) ? callbackOrigin(body, originOf) : null, 30 * 60 * 1000);
-          await sendEmail(env, user.email, 'Reset your Abbass Workspace password', `Hi ${user.username},\n\nReset your password with this link (valid 30 minutes):\n${url.origin}/api/reset?token=${t}\n\nIf you didn\'t ask for this, you can ignore this email. — Abbass Workspace`);
+          await sendEmail(env, user.email, 'Reset your AUS Workspace password', `Hi ${user.username},\n\nReset your password with this link (valid 30 minutes):\n${url.origin}/api/reset?token=${t}\n\nIf you didn\'t ask for this, you can ignore this email. — AUS Workspace`);
         }
         return json({ ok: true }); // always ok (no user enumeration)
       }
@@ -615,7 +615,7 @@ export default {
         await ensureTables(env);
         const secret = base32Encode(new Uint8Array(crypto.getRandomValues(new Uint8Array(20))));
         await env.DB.prepare('UPDATE users SET twofa_secret = ? WHERE id = ?').bind(secret, me.id).run();
-        const otpauth = `otpauth://totp/Abbass%20Workspace:${encodeURIComponent(me.username)}?secret=${secret}&issuer=Abbass%20Workspace&period=30&digits=6`;
+        const otpauth = `otpauth://totp/AUS%20Workspace:${encodeURIComponent(me.username)}?secret=${secret}&issuer=AUS%20Workspace&period=30&digits=6`;
         return json({ ok: true, secret, otpauth });
       }
 
@@ -905,7 +905,7 @@ export default {
         const msg = formatEventMessage(type, { ...body, username: me.username });
         const delivered = {};
         if (cfg.webhook_url) delivered.webhook = await sendWebhook(cfg.webhook_url, cfg.webhook_type || 'slack', msg);
-        if (cfg.notify_email) delivered.email = await sendEmail(env, cfg.notify_email, 'Abbass Workspace — ' + (body.cardTitle || 'Card'), msg + '\n\n— sent from Abbass Workspace');
+        if (cfg.notify_email) delivered.email = await sendEmail(env, cfg.notify_email, 'AUS Workspace — ' + (body.cardTitle || 'Card'), msg + '\n\n— sent from AUS Workspace');
         return json({ ok: true, delivered });
       }
 
