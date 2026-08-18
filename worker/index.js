@@ -23,7 +23,7 @@
  *   GET    /api/shares?boardId=                        -> { shares: [username] }
  *   POST   /api/share   { boardId, username }          (owner only)
  *   DELETE /api/share?boardId=&username=               (owner only)
- *   GET    /api/workspace                              -> per-user extra data (licenses)
+ *   GET    /api/workspace                              -> per-user extra data (settings, focus sessions)
  *   PUT    /api/workspace { data, updatedAt }
  *   PUT/GET/DELETE /api/files?boardId=&id=             (raw file bytes in KV)
  *
@@ -829,7 +829,7 @@ export default {
         return json({ ok: true });
       }
 
-      // ---------- PER-USER WORKSPACE (licenses etc.) ----------
+      // ---------- PER-USER WORKSPACE (settings, focus sessions) ----------
       if (path === '/api/workspace') {
         if (request.method === 'GET') {
           const row = await env.DB.prepare('SELECT data, updated_at FROM workspaces WHERE key = ?').bind(me.id).first();

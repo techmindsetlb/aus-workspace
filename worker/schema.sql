@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS board_shares (
   PRIMARY KEY (board_id, shared_with)
 );
 
--- Per-user non-board data (licenses etc.), keyed by user id.
+-- Per-user non-board data (settings, focus sessions), keyed by user id.
 CREATE TABLE IF NOT EXISTS workspaces (
   key TEXT PRIMARY KEY,
   data TEXT NOT NULL,

@@ -78,7 +78,6 @@ npx serve .
 - **🏷️ Smart Tags** — Dev, Client, Design, Content, Meeting, Urgent, Idea, Personal
 - **🔴 Priority Levels** — High / Medium / Low with color indicators
 - **📅 Calendar View** — See all due tasks on one calendar
-- **🔑 Licenses** — Track SaaS licenses per client: license key + hardware ID (click to copy), start/expiry dates, and a red badge + banner that warns when a license is **expired or expiring within 14 days**
 - **🚀 Rocket Focus Timer** — A rocket fuels up as you focus, then launches with confetti
 - **📎 Attachments** — Files saved in IndexedDB (images auto-compressed)
 - **✅ Checklists** — Subtasks with progress on each card
@@ -88,7 +87,7 @@ npx serve .
 - **📅 Google Calendar sync** — Connect your Google account once in **Customize → Google Calendar**; card due dates become all-day events in your calendar (toggle on/off, per user)
 - **🎨 Themes** — Midnight (default), Terminal, Deep Ocean, Light Slate
 - **💾 Auto-Save** — Everything persists in localStorage
-- **☁️ Cloud Sync** — Boards, settings, licenses, focus sessions & attachments sync across all your devices via Cloudflare Workers (D1 + KV)
+- **☁️ Cloud Sync** — Boards, settings, focus sessions & attachments sync across all your devices via Cloudflare Workers (D1 + KV)
 - **⌨️ Shortcuts** — `Ctrl+K` new task · `Ctrl+Shift+N` new board · `Esc` close modal
 - **📱 Fully Responsive** — Phone, tablet & desktop (columns scroll horizontally on mobile, like Trello)
 
@@ -126,7 +125,7 @@ The app is **local-first**: it always works offline, and syncs per board in the 
 
 - **Sign up / Log in** — the login screen replaces the old PIN lock. Passwords are hashed with **PBKDF2 + salt** on the worker (the raw password never leaves your device); you get a session token stored locally.
 - **Per-board sync (D1)** — every board syncs independently with **last-write-wins** timestamps, so two people can edit the same shared board and the newer change wins per board.
-- **Everything syncs** — not just boards: **settings** (theme, logo, quote, reminders), **focus-timer sessions**, **licenses**, and **attachments** all sync too. The only device-local data are your session token and per-day reminder flags (by design).
+- **Everything syncs** — not just boards: **settings** (theme, logo, quote, reminders), **focus-timer sessions**, and **attachments** all sync too. The only device-local data are your session token and per-day reminder flags (by design).
 - **Sharing** — the board owner can share with any registered username (Edit Board → Share with). Shared boards appear in the other user's sidebar; owners can unshare anytime. Boards are private by default — only you (and people you share with) can see them.
 - **Attachments (KV)** — files sync under per-board namespaces, and only authorized users of that board can download them.
 
@@ -227,7 +226,7 @@ Now whenever you set, change, or remove a due date on a card, the matching all-d
 | `POST /api/share` | Share a board with a username (owner only) |
 | `DELETE /api/share?boardId=&username=` | Unshare (owner only) |
 | `PUT/GET/DELETE /api/files?boardId=&id=` | Upload / download / delete attachments (KV, access-checked) |
-| `PUT/GET /api/workspace` | Per-user extra data (e.g. licenses) |
+| `PUT/GET /api/workspace` | Per-user extra data (settings, focus sessions) |
 | `GET/PUT /api/integrations?boardId=` | Read / save a board's webhook + email config (owner only) |
 | `POST /api/event` | Relay a board event to webhooks + email |
 | `GET /api/calendar/connect` | Start Google Calendar connect → `{ url }` |
