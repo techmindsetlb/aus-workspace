@@ -148,8 +148,11 @@ function save() {
     if (!m.dirtyBoards || typeof m.dirtyBoards !== 'object') m.dirtyBoards = {};
     if (!m.deletedBoards || typeof m.deletedBoards !== 'object') m.deletedBoards = {};
     const now = Date.now();
+    const newBases = {};
     state.boards.forEach(b => {
       if (previousById.get(b.id) !== JSON.stringify(b)) {
+        // First unsynced edit: remember the last synced version as the merge base.
+        if (!m.dirtyBoards[b.id] && previousById.has(b.id)) newBases[b.id] = JSON.parse(previousById.get(b.id));
         // Strictly increasing per board: syncPush compares this value to tell
         // whether the board was edited again while its push was in flight.
         m.dirtyBoards[b.id] = Math.max(now, Number(m.dirtyBoards[b.id] || 0) + 1);
@@ -160,9 +163,13 @@ function save() {
       if (!currentIds.has(b.id)) {
         m.deletedBoards[b.id] = now;
         delete m.dirtyBoards[b.id];
+        newBases[b.id] = null;
       }
     });
     saveBoardMeta(m);
+    if (Object.keys(newBases).length) updateSyncBases(bases => {
+      for (const [id, board] of Object.entries(newBases)) { if (board) bases[id] = board; else delete bases[id]; }
+    });
   } catch(e) {}
   try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
   scheduleSync();

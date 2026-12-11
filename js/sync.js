@@ -4,6 +4,14 @@
 
 // ===== ACCOUNTS & SYNC =====
 const BOARD_META_KEY = 'aus-sync-meta';
+// Last synced version of each board that has unsynced edits (the base of a merge).
+const SYNC_BASE_KEY = 'aus-sync-base';
+function loadSyncBases() { try { return JSON.parse(getScopedStorage(SYNC_BASE_KEY) || '{}'); } catch (e) { return {}; } }
+function updateSyncBases(fn) {
+  const bases = loadSyncBases();
+  fn(bases);
+  try { setScopedStorage(SYNC_BASE_KEY, JSON.stringify(bases)); } catch (e) { /* storage full: merges fall back to copies */ }
+}
 
 let AUTH = { token: '', username: '' };
 let authTab = 'login';
@@ -103,10 +111,38 @@ function keepAsCopy(board, suffix) {
 // Drop a board from this device (deleted elsewhere, or our access was removed).
 function forgetBoard(boardId) {
   state.boards = state.boards.filter(b => b.id !== boardId);
+  updateSyncBases(bases => { delete bases[boardId]; });
   updateBoardMeta(m => { delete m[boardId]; delete m.dirtyBoards[boardId]; });
   delete boardRoles[boardId];
   if (boardId === activeBoardId) activeBoardId = state.boards.length ? state.boards[0].id : null;
   persistState();
+}
+
+// Someone else saved this board since our last sync: merge their version with
+// ours card by card (js/merge.js). Returns false when a merge is not possible.
+async function mergeWithServer(board, attempts) {
+  const base = loadSyncBases()[board.id];
+  attempts[board.id] = (attempts[board.id] || 0) + 1;
+  if (!base || attempts[board.id] > 3) return false;
+  const server = await fetchServerBoard(board.id);
+  if (!server) return false;
+  const local = state.boards.find(b => b.id === board.id) || board; // includes edits made during the push
+  const { board: merged, conflicts } = mergeBoards(base, local, server.data);
+  merged.owner = server.data.owner;
+  setBoardRole(board.id, server.role);
+  const idx = state.boards.findIndex(b => b.id === board.id);
+  if (idx === -1) return false;
+  state.boards[idx] = merged;
+  updateBoardMeta(m => {
+    m[board.id] = server.updatedAt;
+    m.dirtyBoards[board.id] = Math.max(Date.now(), Number(m.dirtyBoards[board.id] || 0) + 1);
+  });
+  updateSyncBases(bases => { bases[board.id] = server.data; });
+  persistState();
+  toast(conflicts
+    ? `⚠️ "${board.title}": ${conflicts} card${conflicts > 1 ? 's were' : ' was'} edited by someone else at the same time. Their version is shown, yours is kept next to it as "(your version)".`
+    : `🔀 Merged your changes on "${board.title}" with a teammate's.`, conflicts ? 'err' : 'ok');
+  return true;
 }
 
 async function syncPush() {
@@ -114,6 +150,7 @@ async function syncPush() {
   setSyncState('syncing');
   try {
     let failed = false;
+    const mergeAttempts = {};
 
     for (const boardId of Object.keys(boardMeta().deletedBoards || {})) {
       const res = await fetch(SYNC.url + '/api/board?boardId=' + encodeURIComponent(boardId), {
@@ -155,19 +192,22 @@ async function syncPush() {
           toast(j.deleted
             ? `🗑️ "${board.title}" was deleted elsewhere. Your unsynced changes were kept as a copy.`
             : `🔒 You no longer have access to "${board.title}". Your unsynced changes were kept as a copy.`, 'err');
+        } else if (await mergeWithServer(board, mergeAttempts)) {
+          i--; // push the merged board right away
         } else {
           keepAsCopy(board, 'Conflict copy');
           await pullBoard(board.id); // the original now shows the server version
-          persistState();
           toast(`⚠️ Concurrent changes detected on ${board.title}. Your version was preserved as a conflict copy.`, 'err');
         }
         continue;
       }
 
+      let synced = false;
       updateBoardMeta(m => {
-        if (Number(m.dirtyBoards[board.id]) === at) delete m.dirtyBoards[board.id]; // else: edited again mid-push
+        if (Number(m.dirtyBoards[board.id]) === at) { delete m.dirtyBoards[board.id]; synced = true; } // else: edited again mid-push
         m[board.id] = at;
       });
+      if (synced) updateSyncBases(bases => { delete bases[board.id]; });
     }
 
     const wAt = Number(boardMeta().workspaceDirty || 0);
@@ -195,12 +235,18 @@ async function syncPush() {
   }
 }
 
-async function pullBoard(boardId) {
+async function fetchServerBoard(boardId) {
   const res = await fetch(SYNC.url + '/api/board?boardId=' + encodeURIComponent(boardId), { headers: authHeaders() });
-  if (!res.ok) return false;
+  if (!res.ok) return null;
   const j = await res.json();
-  if (!j.data) return false;
+  if (!j.data) return null;
   j.data.owner = j.owner || j.data.owner || '';
+  return j;
+}
+
+async function pullBoard(boardId) {
+  const j = await fetchServerBoard(boardId);
+  if (!j) return false;
   setBoardRole(boardId, j.role);
   const idx = state.boards.findIndex(b => b.id === boardId);
   if (idx === -1) state.boards.push(j.data);
@@ -210,6 +256,8 @@ async function pullBoard(boardId) {
   if (meta.dirtyBoards) delete meta.dirtyBoards[boardId];
   if (meta.deletedBoards) delete meta.deletedBoards[boardId];
   saveBoardMeta(meta);
+  updateSyncBases(bases => { delete bases[boardId]; });
+  persistState(); // storage must always match state, or save() would see phantom edits
   return true;
 }
 

@@ -78,7 +78,29 @@ test('edits on a shared board flow both ways', async () => {
   assert.equal(alice.board('Team').lists[0].cards[0].title, 'Edited by Bob');
 });
 
-test('concurrent edits keep both versions: server wins, local work becomes one conflict copy', async () => {
+test('two people editing different cards of the same board at once: both edits kept, no copies', async () => {
+  const { w, tokens, serverBoard } = await setup('alice', 'bob');
+  const alice = device(w, 'alice', tokens.alice);
+  const bob = device(w, 'bob', tokens.bob);
+  const id = alice.createBoard('Team');
+  alice.run(`(() => { const b = state.boards[0]; b.lists[0].cards.push({ id: uid(), title: 'Second card' }); save(); })()`);
+  await alice.push();
+  await w.api('POST', '/api/share', tokens.alice, { boardId: id, username: 'bob', role: 'editor' });
+  await bob.pull();
+
+  await tick(); bob.run(`(() => { state.boards[0].lists[0].cards[1].title = 'Second card, edited by Bob'; save(); })()`);
+  await tick(); alice.editCard(id, 'First card, edited by Alice'); await alice.push();
+  await bob.push(); // stale base: rejected, merged, pushed again
+
+  const titles = board => board.lists[0].cards.map(c => c.title);
+  assert.deepEqual(titles(serverBoard(id)), ['First card, edited by Alice', 'Second card, edited by Bob']);
+  assert.equal(bob.get('state.boards').length, 1, 'no conflict copy');
+  await alice.pull();
+  assert.deepEqual(titles(alice.board('Team')), ['First card, edited by Alice', 'Second card, edited by Bob']);
+  assert.deepEqual(bob.dirty(), {});
+});
+
+test('the same card edited by two people at once: server version shown, the other kept beside it', async () => {
   const { w, tokens, serverBoard } = await setup('alice', 'bob');
   const alice = device(w, 'alice', tokens.alice);
   const bob = device(w, 'bob', tokens.bob);
@@ -92,17 +114,15 @@ test('concurrent edits keep both versions: server wins, local work becomes one c
   await tick(); alice.editCard(id, 'Alice version'); await alice.push();
   await bob.push();
 
-  assert.equal(serverBoard(id).lists[0].cards[0].title, 'Alice version', 'server keeps the first write');
-  assert.equal(bob.board('Team').lists[0].cards[0].title, 'Alice version', 'Bob now sees the server version');
-  const copies = bob.get('state.boards').filter(b => b.title === 'Team · Conflict copy');
-  assert.equal(copies.length, 1, 'exactly one conflict copy');
-  assert.equal(copies[0].lists[0].cards[0].title, 'Bob version', 'Bob\'s work is preserved');
+  const titles = board => board.lists[0].cards.map(c => c.title);
+  assert.deepEqual(titles(serverBoard(id)), ['Alice version', 'Bob version (your version)']);
+  assert.deepEqual(titles(bob.board('Team')), ['Alice version', 'Bob version (your version)']);
+  assert.equal(bob.get('state.boards').length, 1, 'no whole-board copy');
 
-  // Further syncs must settle: no new copies, nothing left dirty, server untouched.
+  // Further syncs must settle: nothing duplicated again, nothing left dirty.
   await bob.push(); await bob.pull(); await bob.push();
-  assert.equal(bob.get('state.boards').filter(b => b.title.includes('Conflict copy')).length, 1);
+  assert.deepEqual(titles(serverBoard(id)), ['Alice version', 'Bob version (your version)']);
   assert.deepEqual(bob.dirty(), {});
-  assert.equal(serverBoard(id).lists[0].cards[0].title, 'Alice version');
 });
 
 test('an edit made while a push is in flight is not lost', async () => {
@@ -143,10 +163,8 @@ test('offline edits survive a pull when someone else changed the same board', as
   await tick(); alice.editCard(id, 'Alice edit'); await alice.push();
   await bob.pull();
 
-  const titles = bob.get('state.boards').map(b => [b.title, b.lists[0].cards[0].title]);
-  assert.deepEqual(titles.find(([t]) => t === 'Team'), ['Team', 'Alice edit']);
-  assert.deepEqual(titles.find(([t]) => t === 'Team · Conflict copy'), ['Team · Conflict copy', 'Bob offline edit']);
-  assert.equal(serverBoard(id).lists[0].cards[0].title, 'Alice edit');
+  assert.deepEqual(bob.board('Team').lists[0].cards.map(c => c.title), ['Alice edit', 'Bob offline edit (your version)']);
+  assert.deepEqual(serverBoard(id).lists[0].cards.map(c => c.title), ['Alice edit', 'Bob offline edit (your version)']);
 });
 
 test('a collaborator cannot resurrect a board the owner deleted', async () => {
