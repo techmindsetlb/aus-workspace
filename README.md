@@ -11,7 +11,7 @@ Designed to match [abbassmokashar.github.io/website](https://abbassmokashar.gith
 ## 📋 Boards & Visibility
 
 - **You only see boards you own or were added to.** Every account starts with an **empty workspace** — no demo boards, nothing shared by default. Boards you create are private to you until you share them.
-- 🎓 **AIAAS · American Institute of Applied Sciences** — the company board (with a **Backlog → To Do → In Progress → Review → Done** workflow and an ocean background) is preloaded **only for the owner account** (`abbass` by default — change `AIAAS_OWNER` at the top of `js/app.js` if your username differs). Share it with colleagues via **Edit Board → Share with**.
+- 🎓 **AIAAS · American Institute of Applied Sciences** — the company board (with a **Backlog → To Do → In Progress → Review → Done** workflow and an ocean background) is preloaded **only for the owner account** (`abbass` by default — change `AIAAS_OWNER` in `js/config.js` if your username differs). Share it with colleagues via **Edit Board → Share with**.
 - If someone **unshares** you from a board, the board disappears from your app on the next sync (it's removed locally too, not just hidden).
 
 > Existing tasks were migrated automatically into a single **Backlog** list per
@@ -26,9 +26,26 @@ aus-workspace/
 ├── css/
 │   └── style.css           # All styling — dark theme, mint gradient, responsive layout
 ├── js/
-│   └── app.js              # The entire app — state, rendering, drag & drop, sync (~4,600 lines)
+│   ├── config.js           # Seed data, constants, storage keys, worker URL (loaded first)
+│   ├── files.js            # Attachments — IndexedDB, image compression, uploads
+│   ├── state.js            # Themes, settings, app state, board roles, shared helpers
+│   ├── board-features.js   # Filter, archive, copy, covers, custom fields, reminders
+│   ├── sync.js             # Accounts state + cloud sync (boards, workspace, files)
+│   ├── board-view.js       # Navigation, sidebar, board view, drag & drop, add card
+│   ├── card-editor.js      # Card editor modal
+│   ├── account.js          # Settings, profile, Google Calendar, security
+│   ├── boards.js           # Board CRUD, sharing, integrations, lists, activity feed
+│   ├── ui.js               # Toasts, modal, rich text editor, checklist/label helpers
+│   ├── calendar.js         # Calendar view
+│   ├── focus.js            # Rocket focus timer
+│   ├── auth.js             # Login, sign-up, 2FA, password reset, Google sign-in
+│   └── main.js             # Keyboard shortcuts + start-up (loaded last)
 ├── tests/
-│   └── security.test.js    # Security and validation regression tests
+│   ├── security.test.js    # Worker security and validation regression tests
+│   └── frontend-load.test.js # Loads js/*.js in index.html order; checks inline handlers exist
+├── scripts/
+│   ├── dev-server.js       # Static server for local runs / Node hosting
+│   └── check.js            # Syntax-checks every script (npm run check)
 ├── package.json            # Node 24 syntax-check and test commands
 ├── worker/                 # Cloudflare Worker backend (accounts, cloud sync, attachments)
 │   ├── index.js            # API routes — auth, boards, shares, files, integrations, calendar
@@ -38,7 +55,15 @@ aus-workspace/
 └── .nojekyll               # Tells GitHub Pages to serve the site without Jekyll
 ```
 
-The frontend is a **single-page app with zero build step** — plain HTML/CSS/JS, no npm install, no bundler. `js/app.js` holds all state, rendering and logic; `index.html` only provides the shell. The `worker/` folder is an optional backend that adds accounts, sharing, and cross-device sync.
+The frontend is a **single-page app with zero build step** — plain HTML/CSS/JS, no npm install, no bundler. The code in `js/` is split by feature; `index.html` only provides the shell.
+
+### Frontend scripts
+
+The `js/*.js` files are **classic scripts, not ES modules**: they share one global scope, exactly as if they were one file, so inline handlers such as `onclick="openSettings()"` keep working. Rules of thumb:
+
+- **Order matters only for code that runs at load time.** Function declarations can call each other across files freely (everything is loaded before the user can click). Top-level statements like `let settings = loadSettings()` need their dependencies loaded *earlier*. Keep `config.js` first and `main.js` last.
+- **Adding a file:** add a `<script>` tag in `index.html` in the right place. The dev server and `npm run check` pick up any `js/*.js` file automatically.
+- **`npm test` catches mistakes:** `tests/frontend-load.test.js` loads the scripts in `index.html` order in a stubbed DOM and fails on load-order errors or on inline handlers that call a missing function. The `worker/` folder is an optional backend that adds accounts, sharing, and cross-device sync.
 
 ## 🚀 Getting Started
 

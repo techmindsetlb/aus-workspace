@@ -5,7 +5,8 @@ import { extname, resolve } from 'node:path';
 const root = resolve(process.cwd());
 const port = Number(process.env.PORT || 8765);
 const host = process.env.HOST || '0.0.0.0';
-const publicFiles = new Set(['index.html', 'css/style.css', 'js/app.js']);
+const publicFiles = new Set(['index.html', 'css/style.css']);
+const isPublic = relative => publicFiles.has(relative) || /^js\/[a-z-]+\.js$/.test(relative);
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -23,7 +24,7 @@ createServer(async (request, response) => {
     }
     const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
     const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-    if (!publicFiles.has(relative)) throw new Error('invalid path');
+    if (!isPublic(relative)) throw new Error('invalid path');
     const target = resolve(root, relative);
     if (!(await stat(target)).isFile()) throw new Error('not a file');
     const body = await readFile(target);
