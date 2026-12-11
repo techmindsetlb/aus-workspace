@@ -150,7 +150,9 @@ function save() {
     const now = Date.now();
     state.boards.forEach(b => {
       if (previousById.get(b.id) !== JSON.stringify(b)) {
-        m.dirtyBoards[b.id] = now;
+        // Strictly increasing per board: syncPush compares this value to tell
+        // whether the board was edited again while its push was in flight.
+        m.dirtyBoards[b.id] = Math.max(now, Number(m.dirtyBoards[b.id] || 0) + 1);
         delete m.deletedBoards[b.id];
       }
     });

@@ -68,29 +68,72 @@ function scheduleSync() {
   SYNC.timer = setTimeout(() => { SYNC.timer = null; syncPush(); }, 1200);
 }
 
+// Read-modify-write the sync bookkeeping in one synchronous step. Never keep a
+// copy of it across an await: the user can keep editing while a sync is in
+// flight, and save() records those edits in storage.
+function updateBoardMeta(fn) {
+  const m = boardMeta();
+  if (!m.dirtyBoards || typeof m.dirtyBoards !== 'object') m.dirtyBoards = {};
+  if (!m.deletedBoards || typeof m.deletedBoards !== 'object') m.deletedBoards = {};
+  fn(m);
+  saveBoardMeta(m);
+  return m;
+}
+
+function hasPendingChanges() {
+  const m = boardMeta();
+  return Object.keys(m.dirtyBoards || {}).length > 0 || Object.keys(m.deletedBoards || {}).length > 0 || !!m.workspaceDirty;
+}
+
+function persistState() { try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
+
+// The server refused this board's local version: keep it as a new board of ours
+// so unsynced work is never lost. The copy is pushed like any new board.
+function keepAsCopy(board, suffix) {
+  const copy = JSON.parse(JSON.stringify(board));
+  copy.id = uid();
+  copy.title = `${String(board.title).slice(0, 200 - suffix.length - 3)} · ${suffix}`;
+  copy.owner = AUTH.username || '';
+  state.boards.push(copy);
+  updateBoardMeta(m => { m.dirtyBoards[copy.id] = Date.now(); });
+  persistState();
+  return copy;
+}
+
+// Drop a board from this device (deleted elsewhere, or our access was removed).
+function forgetBoard(boardId) {
+  state.boards = state.boards.filter(b => b.id !== boardId);
+  updateBoardMeta(m => { delete m[boardId]; delete m.dirtyBoards[boardId]; });
+  delete boardRoles[boardId];
+  if (boardId === activeBoardId) activeBoardId = state.boards.length ? state.boards[0].id : null;
+  persistState();
+}
+
 async function syncPush() {
   if (!SYNC.enabled) return;
   setSyncState('syncing');
   try {
-    const meta = boardMeta();
-    const dirtyBoards = meta.dirtyBoards || {};
-    const deletedBoards = meta.deletedBoards || {};
     let failed = false;
 
-    for (const boardId of Object.keys(deletedBoards)) {
+    for (const boardId of Object.keys(boardMeta().deletedBoards || {})) {
       const res = await fetch(SYNC.url + '/api/board?boardId=' + encodeURIComponent(boardId), {
         method: 'DELETE', headers: authHeaders()
       });
       if (res.status === 401) { onAuthExpired(); return; }
       if (res.ok || res.status === 404 || res.status === 403) {
-        delete deletedBoards[boardId];
-        if (res.ok || res.status === 404) delete meta[boardId];
+        updateBoardMeta(m => {
+          delete m.deletedBoards[boardId];
+          if (res.ok || res.status === 404) delete m[boardId];
+        });
       } else failed = true;
     }
 
-    for (const board of state.boards) {
+    // Index loop on purpose: copies appended below are pushed in this same run.
+    for (let i = 0; i < state.boards.length; i++) {
+      const board = state.boards[i];
       if (boardRoles[board.id] === 'viewer') continue; // view-only boards are never pushed back
-      const at = Number(dirtyBoards[board.id] || 0);
+      const meta = boardMeta();
+      const at = Number((meta.dirtyBoards || {})[board.id] || 0);
       if (!at) continue;
       const res = await fetch(SYNC.url + '/api/board?boardId=' + encodeURIComponent(board.id), {
         method: 'PUT',
@@ -99,27 +142,35 @@ async function syncPush() {
       });
       const j = await res.json().catch(() => ({}));
       if (res.status === 401) { onAuthExpired(); return; }
-      if (!res.ok) { console.warn('board push failed:', board.id, j.error); failed = true; continue; }
-      if (j.rejected) {
-        const conflictCopy = JSON.parse(JSON.stringify(board));
-        conflictCopy.id = uid();
-        conflictCopy.title = `${board.title} · Conflict copy`;
-        conflictCopy.owner = AUTH.username || '';
-        state.boards.push(conflictCopy);
-        dirtyBoards[conflictCopy.id] = Date.now();
-        try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-        await pullBoard(board.id);
-        // pullBoard updates its own metadata snapshot. Merge it back before the
-        // final save below and persist the server version alongside the local
-        // conflict copy so a page refresh cannot restore the stale original.
-        Object.assign(meta, boardMeta());
-        try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-        toast(`⚠️ Concurrent changes detected on ${board.title}. Your version was preserved as a conflict copy.`, 'err');
+      const lostAccess = res.status === 403 && !!board.owner && String(board.owner).toLowerCase() !== String(AUTH.username || '').toLowerCase();
+      if (!res.ok && !lostAccess) { console.warn('board push failed:', board.id, j.error); failed = true; continue; }
+
+      if (j.rejected || lostAccess) {
+        // This board's local version will never be accepted as is; it becomes a copy.
+        updateBoardMeta(m => { delete m.dirtyBoards[board.id]; });
+        if (j.deleted || lostAccess) {
+          keepAsCopy(board, 'Restored copy');
+          forgetBoard(board.id);
+          i--; // the board at index i was removed
+          toast(j.deleted
+            ? `🗑️ "${board.title}" was deleted elsewhere. Your unsynced changes were kept as a copy.`
+            : `🔒 You no longer have access to "${board.title}". Your unsynced changes were kept as a copy.`, 'err');
+        } else {
+          keepAsCopy(board, 'Conflict copy');
+          await pullBoard(board.id); // the original now shows the server version
+          persistState();
+          toast(`⚠️ Concurrent changes detected on ${board.title}. Your version was preserved as a conflict copy.`, 'err');
+        }
+        continue;
       }
-      if (Number((meta.dirtyBoards || {})[board.id]) === at) delete dirtyBoards[board.id];
-      if (!j.rejected) meta[board.id] = at;
+
+      updateBoardMeta(m => {
+        if (Number(m.dirtyBoards[board.id]) === at) delete m.dirtyBoards[board.id]; // else: edited again mid-push
+        m[board.id] = at;
+      });
     }
-    const wAt = Number(meta.workspaceDirty || 0);
+
+    const wAt = Number(boardMeta().workspaceDirty || 0);
     if (wAt) {
       const wres = await fetch(SYNC.url + '/api/workspace', {
         method: 'PUT',
@@ -131,13 +182,12 @@ async function syncPush() {
       if (!wres.ok) { console.warn('workspace push failed:', wj.error); failed = true; }
       else {
         if (wj.rejected) await pullWorkspace();
-        if (Number(meta.workspaceDirty || 0) === wAt) delete meta.workspaceDirty;
-        if (!wj.rejected) meta.workspace = wAt;
+        updateBoardMeta(m => {
+          if (Number(m.workspaceDirty || 0) === wAt) delete m.workspaceDirty;
+          if (!wj.rejected) m.workspace = wAt;
+        });
       }
     }
-    meta.dirtyBoards = dirtyBoards;
-    meta.deletedBoards = deletedBoards;
-    saveBoardMeta(meta);
     setSyncState(failed ? 'error' : 'synced', Date.now());
   } catch (e) {
     console.warn('sync push failed:', e.message);
@@ -196,15 +246,17 @@ async function pullWorkspace() {
 async function syncPull() {
   if (!SYNC.enabled) return;
   setSyncState('syncing');
-  // Flush any pending local change first so an adopt can't clobber it
-  if (SYNC.timer) {
-    clearTimeout(SYNC.timer);
-    SYNC.timer = null;
+  // Push local changes first (a pending timer, or edits left from an offline
+  // period) so conflicts become copies instead of being overwritten below.
+  if (SYNC.timer) { clearTimeout(SYNC.timer); SYNC.timer = null; }
+  let pushFailed = false;
+  if (hasPendingChanges()) {
     await syncPush();
-    if (SYNC.state === 'error') return;
+    if (SYNC.state === 'off') return; // logged out
+    pushFailed = SYNC.state === 'error';
+    setSyncState('syncing');
   }
   try {
-    const meta = boardMeta();
     const res = await fetch(SYNC.url + '/api/boards', { headers: authHeaders() });
     if (res.status === 401) { onAuthExpired(); return; }
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -213,46 +265,37 @@ async function syncPull() {
     const remote = new Map((j.boards || []).map(b => [b.boardId, b]));
     const remoteDeleted = new Set((j.deletedBoards || []).map(b => b.boardId));
     let changed = false;
-    let pruned = false;
     for (const board of state.boards.slice()) {
       const r = remote.get(board.id);
-      const localAt = meta[board.id] || 0;
+      const meta = boardMeta();
+      const dirty = !!(meta.dirtyBoards || {})[board.id];
       if (r) {
-        if (r.updatedAt > localAt && await pullBoard(board.id)) { Object.assign(meta, boardMeta()); changed = true; }
         remote.delete(board.id);
+        // Never replace a board with unsynced local edits; the next push settles it.
+        if (!dirty && r.updatedAt > Number(meta[board.id] || 0) && await pullBoard(board.id)) changed = true;
       } else {
         // Not in the server's authorized list (owner + shares). Keep boards we
         // own (a fresh board may not have been pushed yet), but drop shared
         // boards we no longer have access to — you only see boards you were added to.
         const owned = !board.owner || String(board.owner).toLowerCase() === String(AUTH.username || '').toLowerCase();
-        if (!owned || remoteDeleted.has(board.id)) {
-          state.boards = state.boards.filter(b => b.id !== board.id);
-          delete meta[board.id];
-          delete boardRoles[board.id];
-          pruned = true;
-          if (board.id === activeBoardId) activeBoardId = state.boards.length ? state.boards[0].id : null;
+        if ((!owned || remoteDeleted.has(board.id)) && !dirty) {
+          forgetBoard(board.id);
+          changed = true;
         } else if (!(meta.deletedBoards || {})[board.id]) {
-          if (!meta.dirtyBoards || typeof meta.dirtyBoards !== 'object') meta.dirtyBoards = {};
-          meta.dirtyBoards[board.id] = meta.dirtyBoards[board.id] || Date.now();
+          updateBoardMeta(m => { m.dirtyBoards[board.id] = m.dirtyBoards[board.id] || Date.now(); });
         }
       }
     }
-    if (pruned) {
-      try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
-      saveBoardMeta(meta);
-      changed = true;
-    }
     for (const [id] of remote) {
-      if (!state.boards.some(b => b.id === id) && await pullBoard(id)) { Object.assign(meta, boardMeta()); changed = true; }
+      if (state.boards.some(b => b.id === id)) continue;
+      if ((boardMeta().deletedBoards || {})[id]) continue; // deleted here, delete not pushed yet
+      if (await pullBoard(id)) changed = true;
     }
-    if (await pullWorkspace()) { Object.assign(meta, boardMeta()); changed = true; }
-    if (changed) {
-      try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
-    }
-    saveBoardMeta(meta);
-    if (Object.keys(meta.dirtyBoards || {}).length) scheduleSync();
+    if (!boardMeta().workspaceDirty && await pullWorkspace()) changed = true;
+    if (changed) persistState();
+    if (hasPendingChanges()) scheduleSync();
     refreshUsers();
-    setSyncState('synced', Date.now());
+    setSyncState(pushFailed ? 'error' : 'synced', Date.now());
     renderSidebar();
     if (currentView === 'tasks') renderMain();
     else if (currentView === 'calendar') renderCalendar();

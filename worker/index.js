@@ -206,6 +206,17 @@ async function ensureTablesNow(env) {
   // Older databases keyed boards by (board_id, owner_id); every query treats board_id as unique.
   try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS boards_board_id_unique ON boards(board_id)').run(); } catch (e) {}
   try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS sessions_session_id_unique ON sessions(session_id) WHERE session_id IS NOT NULL').run(); } catch (e) {}
+  // Legacy rows stored raw tokens: hash them in place (existing logins keep working).
+  for (const table of ['sessions', 'auth_tokens']) {
+    try {
+      const legacy = await env.DB.prepare(`SELECT token FROM ${table} WHERE token NOT LIKE '${TOKEN_HASH_PREFIX}%'`).all();
+      for (const row of legacy.results || []) {
+        await env.DB.prepare(`UPDATE ${table} SET token = ? WHERE token = ?`).bind(await hashToken(row.token), row.token).run();
+      }
+    } catch (e) {}
+  }
+  // Every session gets a public id, so the sessions list never exposes token material.
+  try { await env.DB.prepare('UPDATE sessions SET session_id = lower(hex(randomblob(12))) WHERE session_id IS NULL').run(); } catch (e) {}
   try { await env.DB.prepare('UPDATE sessions SET expires_at = created_at + ? WHERE expires_at IS NULL').bind(30 * 24 * 3600 * 1000).run(); } catch (e) {}
   try { await env.DB.prepare('DELETE FROM auth_tokens WHERE expires_at <= ?').bind(Date.now()).run(); } catch (e) {}
   try { await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(Date.now() - 2 * 24 * 3600 * 1000).run(); } catch (e) {}
@@ -277,7 +288,7 @@ async function totpValid(secret, code) {
 async function issueAuthToken(env, userId, purpose, origin, ttlMs) {
   const token = randomHex(32);
   await env.DB.prepare('INSERT INTO auth_tokens (token, user_id, purpose, origin, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(token, userId, purpose, origin || null, Date.now() + ttlMs, Date.now()).run();
+    .bind(await hashToken(token), userId, purpose, origin || null, Date.now() + ttlMs, Date.now()).run();
   return token;
 }
 
@@ -385,6 +396,18 @@ function safeEqual(a, b) {
   return d === 0;
 }
 
+// Session and one-time tokens are stored only as SHA-256 hashes, so a leaked
+// database cannot be replayed as live logins. The raw token exists only on the client.
+const TOKEN_HASH_PREFIX = 'sha256:';
+async function hashToken(token) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(token)));
+  return TOKEN_HASH_PREFIX + hexBytes(digest);
+}
+function bearerToken(request) {
+  const h = request.headers.get('Authorization') || '';
+  return h.startsWith('Bearer ') ? h.slice(7) : '';
+}
+
 async function hashPassword(password, saltHex, iterations) {
   const keyMaterial = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
@@ -401,9 +424,9 @@ async function readJson(request) {
 
 // --- auth ---
 async function getUser(request, env) {
-  const h = request.headers.get('Authorization') || '';
-  const token = h.startsWith('Bearer ') ? h.slice(7) : '';
-  if (!token) return null;
+  const raw = bearerToken(request);
+  if (!raw) return null;
+  const token = await hashToken(raw);
   const sess = await env.DB.prepare('SELECT user_id, last_seen, expires_at FROM sessions WHERE token = ?').bind(token).first();
   if (!sess) return null;
   if (sess.expires_at && sess.expires_at <= Date.now()) {
@@ -423,7 +446,7 @@ async function issueToken(env, userId, device) {
   const now = Date.now();
   const ttl = Number(env.SESSION_TTL_MS || 30 * 24 * 3600 * 1000);
   await env.DB.prepare('INSERT INTO sessions (token, user_id, created_at, device, last_seen, session_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(token, userId, now, device || null, now, sessionId, now + ttl).run();
+    .bind(await hashToken(token), userId, now, device || null, now, sessionId, now + ttl).run();
   return token;
 }
 
@@ -520,9 +543,8 @@ export default {
       }
 
       if (path === '/api/logout' && request.method === 'POST') {
-        const h = request.headers.get('Authorization') || '';
-        const token = h.startsWith('Bearer ') ? h.slice(7) : '';
-        if (token) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+        const token = bearerToken(request);
+        if (token) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(await hashToken(token)).run();
         return json({ ok: true });
       }
 
@@ -531,9 +553,10 @@ export default {
       if (path === '/api/verify' && request.method === 'GET') {
         await ensureTables(env);
         const token = url.searchParams.get('token') || '';
-        const row = token ? await env.DB.prepare('SELECT user_id, origin, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'verify\'').bind(token).first() : null;
+        const tokenHash = token ? await hashToken(token) : '';
+        const row = token ? await env.DB.prepare('SELECT user_id, origin, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'verify\'').bind(tokenHash).first() : null;
         const ok = !!row && row.expires_at > Date.now();
-        if (row) await env.DB.prepare('DELETE FROM auth_tokens WHERE token = ?').bind(token).run();
+        if (row) await env.DB.prepare('DELETE FROM auth_tokens WHERE token = ?').bind(tokenHash).run();
         const back = (row && isAllowedAppUrl(row.origin, env)) ? normalizeAppUrl(row.origin) : (allowedAppUrls(env)[0] || url.origin);
         if (!ok) return Response.redirect(back + '#auth-error=' + encodeURIComponent('Verification link is invalid or expired'), 302);
         await env.DB.prepare('UPDATE users SET verified = 1 WHERE id = ?').bind(row.user_id).run();
@@ -571,7 +594,7 @@ export default {
       if (path === '/api/reset' && request.method === 'GET') {
         await ensureTables(env);
         const token = url.searchParams.get('token') || '';
-        const row = token ? await env.DB.prepare('SELECT user_id, origin, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'reset\'').bind(token).first() : null;
+        const row = token ? await env.DB.prepare('SELECT user_id, origin, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'reset\'').bind(await hashToken(token)).first() : null;
         const ok = !!row && row.expires_at > Date.now();
         const back = (row && isAllowedAppUrl(row.origin, env)) ? normalizeAppUrl(row.origin) : (allowedAppUrls(env)[0] || url.origin);
         if (!ok) return Response.redirect(back + '#auth-error=' + encodeURIComponent('Reset link is invalid or expired'), 302);
@@ -584,12 +607,13 @@ export default {
         const token = String(body?.token || '');
         const password = String(body?.password || '');
         if (password.length < 10) return json({ error: 'Password must be at least 10 characters' }, 400);
-        const row = token ? await env.DB.prepare('SELECT user_id, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'reset\'').bind(token).first() : null;
+        const tokenHash = token ? await hashToken(token) : '';
+        const row = token ? await env.DB.prepare('SELECT user_id, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'reset\'').bind(tokenHash).first() : null;
         if (!row || row.expires_at <= Date.now()) return json({ error: 'Reset link is invalid or expired' }, 400);
         const salt = randomHex(16);
         const passHash = await hashPassword(password, salt, iterations);
         await env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ?, pass_iterations = ? WHERE id = ?').bind(passHash, salt, iterations, row.user_id).run();
-        await env.DB.prepare('DELETE FROM auth_tokens WHERE token = ?').bind(token).run();
+        await env.DB.prepare('DELETE FROM auth_tokens WHERE token = ?').bind(tokenHash).run();
         await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.user_id).run(); // force re-login everywhere
         return json({ ok: true });
       }
@@ -601,11 +625,12 @@ export default {
         const body = await readJson(request);
         const tempToken = String(body?.tempToken || '');
         const code = String(body?.code || '');
-        const row = tempToken ? await env.DB.prepare('SELECT user_id, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'2fa\'').bind(tempToken).first() : null;
+        const tempHash = tempToken ? await hashToken(tempToken) : '';
+        const row = tempToken ? await env.DB.prepare('SELECT user_id, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'2fa\'').bind(tempHash).first() : null;
         if (!row || row.expires_at <= Date.now()) return json({ error: 'Code expired — log in again' }, 401);
         const user = await env.DB.prepare('SELECT twofa_secret FROM users WHERE id = ?').bind(row.user_id).first();
         if (!user?.twofa_secret || !(await totpValid(user.twofa_secret, code))) return json({ error: 'Incorrect code' }, 401);
-        await env.DB.prepare('DELETE FROM auth_tokens WHERE token = ?').bind(tempToken).run();
+        await env.DB.prepare('DELETE FROM auth_tokens WHERE token = ?').bind(tempHash).run();
         const token = await issueToken(env, row.user_id, device);
         return json({ ok: true, token, username: (await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(row.user_id).first())?.username || '' });
       }
@@ -707,11 +732,11 @@ export default {
       if (path === '/api/calendar/callback' && request.method === 'GET') {
         const code = url.searchParams.get('code') || '';
         const state = url.searchParams.get('state') || '';
-        let origin = null, userToken = '';
+        let origin = null, stateUserId = '';
         if (state) {
           try {
             const raw = await env.FILES.get('gcal-state:' + state);
-            if (raw) { try { const p = JSON.parse(raw); origin = p.origin; userToken = p.token || ''; } catch (e) { origin = raw; } }
+            if (raw) { try { const p = JSON.parse(raw); origin = p.origin; stateUserId = p.userId || ''; } catch (e) { origin = raw; } }
           } catch (e) {}
           try { await env.FILES.delete('gcal-state:' + state); } catch (e) {}
         }
@@ -719,8 +744,10 @@ export default {
         const fail = msg => Response.redirect((isAllowedAppUrl(origin, env) ? normalizeAppUrl(origin) : safeFallback) + '#calendar-error=' + encodeURIComponent(msg), 302);
         if (!state || !isAllowedAppUrl(origin, env)) return fail('Calendar connection session is invalid or expired');
         origin = normalizeAppUrl(origin);
-        const sess = userToken ? await env.DB.prepare('SELECT user_id, expires_at FROM sessions WHERE token = ?').bind(userToken).first() : null;
-        if (!sess || (sess.expires_at && sess.expires_at <= Date.now())) return fail('Session expired — open Settings and connect again');
+        // The state entry is single-use, expires in 10 minutes and was created by an
+        // authenticated /api/calendar/connect call for this user.
+        const calUser = stateUserId ? await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(stateUserId).first() : null;
+        if (!calUser) return fail('Session expired — open Settings and connect again');
         if (!code) return fail('Calendar connect was cancelled');
         const clientId = env.GOOGLE_CLIENT_ID;
         const clientSecret = env.GOOGLE_CLIENT_SECRET;
@@ -749,7 +776,7 @@ export default {
         const email = String(info.email || '').toLowerCase();
         await ensureTables(env);
         await env.DB.prepare('INSERT INTO calendar_tokens (user_id, refresh_token, email, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET refresh_token = excluded.refresh_token, email = excluded.email, updated_at = excluded.updated_at')
-          .bind(sess.user_id, tok.refresh_token, email || null, Date.now()).run();
+          .bind(calUser.id, tok.refresh_token, email || null, Date.now()).run();
         return Response.redirect(origin + '#calendar-connected', 302);
       }
 
@@ -775,9 +802,8 @@ export default {
         const newHash = await hashPassword(newPassword, newSalt, iterations);
         await env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ?, pass_iterations = ? WHERE id = ?').bind(newHash, newSalt, iterations, me.id).run();
         // Sign out every other device, keep this session
-        const h = request.headers.get('Authorization') || '';
-        const thisToken = h.startsWith('Bearer ') ? h.slice(7) : '';
-        if (thisToken) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(me.id, thisToken).run();
+        const thisToken = bearerToken(request);
+        if (thisToken) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(me.id, await hashToken(thisToken)).run();
         return json({ ok: true });
       }
 
@@ -825,10 +851,10 @@ export default {
 
       // ---------- Session management ----------
       if (path === '/api/sessions' && request.method === 'GET') {
-        const current = (request.headers.get('Authorization') || '').replace('Bearer ', '');
+        const current = await hashToken(bearerToken(request));
         const rows = await env.DB.prepare('SELECT token, session_id, device, created_at, last_seen, expires_at FROM sessions WHERE user_id = ? ORDER BY last_seen DESC').bind(me.id).all();
         return json({ sessions: (rows.results || []).map(r => ({
-          id: r.session_id || r.token.slice(0, 16), device: r.device || 'Unknown device',
+          id: r.session_id, device: r.device || 'Unknown device',
           createdAt: r.created_at, lastSeen: r.last_seen || r.created_at,
           expiresAt: r.expires_at || null,
           current: r.token === current,
@@ -836,10 +862,10 @@ export default {
       }
 
       if (path === '/api/sessions' && request.method === 'DELETE') {
-        const target = url.searchParams.get('id') || url.searchParams.get('token') || '';
-        const current = (request.headers.get('Authorization') || '').replace('Bearer ', '');
-        if (!target) return json({ error: 'missing token' }, 400);
-        const row = await env.DB.prepare('SELECT token FROM sessions WHERE user_id = ? AND (session_id = ? OR substr(token, 1, 16) = ?)').bind(me.id, target, target).first();
+        const target = url.searchParams.get('id') || '';
+        const current = await hashToken(bearerToken(request));
+        if (!target) return json({ error: 'missing session id' }, 400);
+        const row = await env.DB.prepare('SELECT token FROM sessions WHERE user_id = ? AND session_id = ?').bind(me.id, target).first();
         if (row?.token === current) return json({ error: 'Use Log out to end this session' }, 400);
         if (row) await env.DB.prepare('DELETE FROM sessions WHERE token = ? AND user_id = ?').bind(row.token, me.id).run();
         return json({ ok: true });
@@ -929,6 +955,13 @@ export default {
             await env.DB.prepare('UPDATE boards SET data = ?, updated_at = ? WHERE board_id = ?')
               .bind(JSON.stringify(data), updatedAt, boardId).run();
           } else {
+            // A client that already synced this board (baseUpdatedAt > 0) is pushing a
+            // board that was deleted since: never resurrect it — the client keeps its
+            // unsynced changes as a copy instead. Brand-new boards (base 0) are unaffected.
+            if (typeof baseUpdatedAt === 'number' && baseUpdatedAt > 0) {
+              const tombstone = await env.DB.prepare('SELECT deleted_at FROM board_deletions WHERE board_id = ?').bind(boardId).first();
+              if (tombstone) return json({ rejected: true, deleted: true, deletedAt: tombstone.deleted_at });
+            }
             try {
               await env.DB.prepare('INSERT INTO boards (board_id, owner_id, data, updated_at) VALUES (?, ?, ?, ?)')
                 .bind(boardId, me.id, JSON.stringify(data), updatedAt).run();
@@ -1142,10 +1175,8 @@ export default {
         const state = randomHex(24);
         const redirectUri = url.origin + '/api/calendar/callback';
         const origin = callbackOrigin({ origin: requestedOrigin }, originOf, env);
-        const h = request.headers.get('Authorization') || '';
-        const token = h.startsWith('Bearer ') ? h.slice(7) : '';
         if (!origin) return json({ error: 'This application URL is not allowed' }, 400);
-        try { await env.FILES.put('gcal-state:' + state, JSON.stringify({ origin, token }), { expirationTtl: 600 }); }
+        try { await env.FILES.put('gcal-state:' + state, JSON.stringify({ origin, userId: me.id }), { expirationTtl: 600 }); }
         catch (e) { return json({ error: 'Could not start Calendar connection' }, 503); }
         const params = new URLSearchParams({
           client_id: clientId, redirect_uri: redirectUri,
@@ -1198,6 +1229,7 @@ export default {
 
 export {
   CORS,
+  hashToken,
   normalizeAppUrl,
   allowedAppUrls,
   isAllowedAppUrl,

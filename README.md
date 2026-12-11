@@ -41,7 +41,11 @@ aus-workspace/
 │   ├── auth.js             # Login, sign-up, 2FA, password reset, Google sign-in
 │   └── main.js             # Keyboard shortcuts + start-up (loaded last)
 ├── tests/
+│   ├── helpers/            # Test harness: stubbed-DOM "devices" + the real worker on in-memory SQLite
+│   ├── sync.test.js        # End-to-end sync: conflicts, deletions, sharing, account switching
 │   ├── security.test.js    # Worker security and validation regression tests
+│   ├── token-migration.test.js # Legacy raw tokens are hashed in place on deploy
+│   ├── calendar.test.js    # Google Calendar connect flow
 │   └── frontend-load.test.js # Loads js/*.js in index.html order; checks inline handlers exist
 ├── scripts/
 │   ├── dev-server.js       # Static server for local runs / Node hosting
@@ -152,7 +156,7 @@ npx serve .
 The app is **local-first**: it always works offline, and syncs per board in the background when you're logged in. Accounts live on the worker:
 
 - **Sign up / Log in** — the login screen replaces the old PIN lock. Passwords are hashed with **PBKDF2 + salt** on the worker (the raw password never leaves your device); you get a session token stored locally.
-- **Per-board sync (D1)** — only boards changed on the current device are pushed. Each update carries the server revision it was based on; concurrent changes are rejected and the local work is preserved as a clearly named conflict copy instead of silently overwriting another user's work.
+- **Per-board sync (D1)** — only boards changed on the current device are pushed. Each update carries the server revision it was based on; concurrent changes are rejected and the local work is preserved as a clearly named conflict copy instead of silently overwriting another user's work. Unsynced local edits are never overwritten by a pull: pending changes are always pushed first. If a board was deleted elsewhere, or your access was removed, while you had unsynced edits, those edits are kept as a "Restored copy" board of your own, and the deleted board is never resurrected. `tests/sync.test.js` covers these cases end-to-end.
 - **Everything syncs** — not just boards: **settings** (theme, logo, quote, reminders), **focus-timer sessions**, and **attachments** all sync too. The only device-local data are your session token and per-day reminder flags (by design).
 - **Sharing** — the board owner can share with any registered username (Edit Board → Share with). Shared boards appear in the other user's sidebar; owners can unshare anytime. Boards are private by default — only you (and people you share with) can see them.
 - **Attachments (KV)** — files sync under per-board namespaces, and only authorized users of that board can download them.
@@ -171,7 +175,7 @@ npx wrangler deploy
 > The worker deploys under the name `abbass-workspace-accounts` (see `wrangler.toml`)
 > so it never clashes with the original app's sync worker.
 
-**Security notes:** passwords are salted and PBKDF2-hashed server-side with a per-account iteration count and automatic upgrade for legacy hashes. New passwords require at least 10 characters. Sessions expire after 30 days and can be revoked remotely. Authentication endpoints are rate-limited, OAuth/recovery redirects use an explicit allowlist, 2FA is activated only after TOTP confirmation, and rich notes are sanitized before storage and display.
+**Security notes:** passwords are salted and PBKDF2-hashed server-side with a per-account iteration count and automatic upgrade for legacy hashes. New passwords require at least 10 characters. Sessions expire after 30 days and can be revoked remotely. Session tokens and one-time tokens (email verification, password reset, 2FA step) are stored only as SHA-256 hashes, so a database leak cannot be replayed as logins; existing raw tokens are hashed in place on first start, without logging anyone out. Authentication endpoints are rate-limited, OAuth/recovery redirects use an explicit allowlist, 2FA is activated only after TOTP confirmation, and rich notes are sanitized before storage and display.
 
 Set `APP_URLS` in `worker/wrangler.toml` to the exact comma-separated application URLs allowed to receive authentication callbacks. Production currently allows the GitHub Pages application and `https://tasks.aus.swiss`; add staging URLs explicitly rather than accepting arbitrary redirect destinations.
 
