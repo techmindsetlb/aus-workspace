@@ -22,6 +22,9 @@ const SECURITY_HEADERS = {
 const BOARD_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,20}$/;
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Google Calendar event ids: base32hex for created events, plus '_' for recurring instances.
+const GCAL_EVENT_ID_RE = /^[A-Za-z0-9_-]{1,1024}$/;
 const MAX_BOARD_BYTES = 2 * 1024 * 1024;
 const MAX_WORKSPACE_BYTES = 512 * 1024;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -89,7 +92,17 @@ function validBoardPayload(boardId, data) {
     if (card.activity && (!Array.isArray(card.activity) || card.activity.length > 100 || card.activity.some(a => !a || !BOARD_ID_RE.test(String(a.id || '')) || typeof a.text !== 'string' || a.text.length > 1000))) return false;
     if (card.cover?.color && !/^#[0-9a-f]{6}$/i.test(String(card.cover.color))) return false;
     if (card.cover?.fileId && !FILE_ID_RE.test(String(card.cover.fileId))) return false;
-    if (card.files && (!Array.isArray(card.files) || card.files.some(f => !f || !FILE_ID_RE.test(String(f.id || '')) || typeof f.name !== 'string' || f.name.length > 255))) return false;
+    if (card.files && (!Array.isArray(card.files) || card.files.some(f => !f || !FILE_ID_RE.test(String(f.id || '')) || typeof f.name !== 'string' || f.name.length > 255
+      || (f.size !== undefined && f.size !== null && !(Number.isSafeInteger(f.size) && f.size >= 0))
+      || (f.type !== undefined && f.type !== null && (typeof f.type !== 'string' || f.type.length > 200))))) return false;
+    // due is rendered on every member's screen: only a plain YYYY-MM-DD date is allowed.
+    if (card.due !== undefined && card.due !== null && card.due !== '' && (typeof card.due !== 'string' || !DATE_RE.test(card.due))) return false;
+    // gcal maps a member's username to the event id their own Calendar sync created.
+    if (card.gcal !== undefined && card.gcal !== null) {
+      if (typeof card.gcal !== 'object' || Array.isArray(card.gcal)) return false;
+      const entries = Object.entries(card.gcal);
+      if (entries.length > 100 || entries.some(([k, v]) => !USERNAME_RE.test(k) || typeof v !== 'string' || !GCAL_EVENT_ID_RE.test(v))) return false;
+    }
     return true;
   };
   for (const list of data.lists) {
@@ -188,12 +201,13 @@ async function issueAuthToken(env, userId, purpose, origin, ttlMs) {
 }
 
 const EVENT_ICONS = { create: '📥', move: '↔️', done: '✅', assign: '👤', due: '🔔' };
+const clip = (v, n) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, n);
 function formatEventMessage(type, b) {
   const icon = EVENT_ICONS[type] || '🔔';
   const who = b.username ? ' by ' + b.username : '';
-  let text = `${icon} ${b.cardTitle || 'Card'}`;
-  if (b.text) text += ` — ${b.text}`;
-  text += ` on "${b.boardTitle || 'a board'}"${who}`;
+  let text = `${icon} ${clip(b.cardTitle, 200) || 'Card'}`;
+  if (b.text) text += ` — ${clip(b.text, 500)}`;
+  text += ` on "${clip(b.boardTitle, 200) || 'a board'}"${who}`;
   return text;
 }
 
@@ -205,8 +219,15 @@ async function sendWebhook(url, type, msg) {
     summary: msg, title: 'AUS Workspace', text: msg,
   });
   else body = JSON.stringify({ text: msg }); // slack + generic
-  const res = await fetch(url, { method: 'POST', headers, body });
-  return res.ok;
+  // Never follow redirects: the host allowlist is checked for this URL only, and a
+  // customer-programmable endpoint (Logic Apps, Power Automate) could otherwise bounce
+  // the request to an internal address. Errors and timeouts read as "not delivered".
+  try {
+    const res = await fetch(url, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
 }
 
 async function sendEmail(env, to, subject, text) {
@@ -229,29 +250,46 @@ async function gcalAccessToken(env, refreshToken) {
   return j.access_token || null;
 }
 
-async function gcalUpsertEvent(env, accessToken, calendarId, eventId, summary, date) {
+// Events this app creates carry a private marker (visible only on this user's calendar)
+// naming the card they belong to. An event id taken from shared board JSON is only
+// patched or deleted when its marker matches the card: an editor can't point a
+// teammate's sync at one of their real meetings.
+function gcalBase(env) { return env.GOOGLE_CALENDAR_API || 'https://www.googleapis.com/calendar/v3'; }
+function gcalCardKey(boardId, cardId) { return boardId + ':' + cardId; }
+
+async function gcalOwnsEvent(env, accessToken, eventId, cardKey) {
+  if (!eventId || !GCAL_EVENT_ID_RE.test(eventId)) return false;
+  const res = await fetch(`${gcalBase(env)}/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+    headers: { Authorization: 'Bearer ' + accessToken }, signal: AbortSignal.timeout(10_000),
+  }).catch(() => null);
+  if (!res || !res.ok) return false;
+  const j = await res.json().catch(() => ({}));
+  return j.status !== 'cancelled' && j.extendedProperties?.private?.ausCard === cardKey;
+}
+
+async function gcalUpsertEvent(env, accessToken, eventId, cardKey, summary, date) {
   const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + accessToken };
-  const body = { summary, start: { date }, end: { date } };
-  if (eventId) {
-    const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${eventId}`, {
-      method: 'PATCH', headers, body: JSON.stringify(body),
+  const body = { summary, start: { date }, end: { date }, extendedProperties: { private: { ausCard: cardKey } } };
+  if (await gcalOwnsEvent(env, accessToken, eventId, cardKey)) {
+    const res = await fetch(`${gcalBase(env)}/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+      method: 'PATCH', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
     });
     if (res.ok) return eventId;
-    if (res.status !== 404) { try { const j = await res.json(); throw new Error(j.error?.message || 'calendar PATCH failed'); } catch (e) { throw e; } }
+    if (res.status !== 404) { const j = await res.json().catch(() => ({})); throw new Error(j.error?.message || 'calendar PATCH failed'); }
     // 404 → event was deleted elsewhere, recreate below
   }
-  const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events`, {
-    method: 'POST', headers, body: JSON.stringify(body),
+  const res = await fetch(`${gcalBase(env)}/calendars/primary/events`, {
+    method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
   });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(j.error?.message || 'calendar create failed');
   return j.id;
 }
 
-async function gcalDeleteEvent(env, accessToken, calendarId, eventId) {
-  if (!eventId) return;
-  await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${eventId}`, {
-    method: 'DELETE', headers: { Authorization: 'Bearer ' + accessToken },
+async function gcalDeleteEvent(env, accessToken, eventId, cardKey) {
+  if (!(await gcalOwnsEvent(env, accessToken, eventId, cardKey))) return;
+  await fetch(`${gcalBase(env)}/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+    method: 'DELETE', headers: { Authorization: 'Bearer ' + accessToken }, signal: AbortSignal.timeout(10_000),
   }).catch(() => {});
 }
 
@@ -294,6 +332,23 @@ async function takeOAuthState(env, state) {
   await env.DB.prepare('DELETE FROM oauth_states WHERE state = ?').bind(state).run();
   if (row.expires_at <= Date.now()) return null;
   try { return JSON.parse(row.data); } catch (e) { return null; }
+}
+
+// Google sign-in binds its state to the browser that started it with this cookie, so a
+// callback URL captured by someone else (with their own Google code) is refused.
+const LOGIN_STATE_COOKIE = 'aus_gstate';
+function cookieValue(request, name) {
+  for (const part of String(request.headers.get('Cookie') || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return '';
+}
+function loginStateCookie(url, value, maxAge) {
+  return `${LOGIN_STATE_COOKIE}=${value}; Path=/api/auth/google; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${url.protocol === 'https:' ? '; Secure' : ''}`;
+}
+function redirectWithCookie(location, cookie) {
+  return new Response(null, { status: 302, headers: { Location: location, 'Set-Cookie': cookie } });
 }
 
 /** Remove expired tokens, sessions, OAuth states and old rate-limit windows. */
@@ -636,11 +691,16 @@ export default {
         if (!clientId) return json({ error: 'Google login is not configured (set GOOGLE_CLIENT_ID)' }, 500);
         const requestedOrigin = url.searchParams.get('origin') || '';
         if (requestedOrigin && !isAllowedAppUrl(requestedOrigin, env)) return json({ error: 'This application URL is not allowed' }, 400);
+        // The page keeps this nonce in sessionStorage and only accepts a #google-token
+        // that echoes it back, so a link with someone else's token is ignored.
+        const nonce = url.searchParams.get('nonce') || '';
+        if (!/^[0-9a-f]{32,64}$/.test(nonce)) return json({ error: 'Reload the page and try again' }, 400);
+        if (!(await checkRateLimit(env, `gauth:${clientIp}`, 30, 15 * 60 * 1000))) return json({ error: 'Too many attempts — try again later' }, 429);
         const state = randomHex(24);
         const redirectUri = url.origin + '/api/auth/google/callback';
         const origin = callbackOrigin({ origin: requestedOrigin }, originOf, env);
         if (!origin) return json({ error: 'This application URL is not allowed' }, 400);
-        await saveOAuthState(env, state, { kind: 'login', origin });
+        await saveOAuthState(env, state, { kind: 'login', origin, nonce });
         const params = new URLSearchParams({
           client_id: clientId,
           redirect_uri: redirectUri,
@@ -649,18 +709,22 @@ export default {
           state,
           prompt: 'select_account',
         });
-        return Response.redirect(GOOGLE_AUTH_URL + '?' + params.toString(), 302);
+        return redirectWithCookie(GOOGLE_AUTH_URL + '?' + params.toString(), loginStateCookie(url, state, 600));
       }
 
       // Step 2: Google redirects back with ?code=&state= — exchange it server-side.
       if (path === '/api/auth/google/callback' && request.method === 'GET') {
         const code = url.searchParams.get('code') || '';
         const state = url.searchParams.get('state') || '';
-        const saved = await takeOAuthState(env, state);
+        const cookieState = cookieValue(request, LOGIN_STATE_COOKIE);
+        const clearCookie = loginStateCookie(url, '', 0);
+        // Only the browser that started this sign-in holds the matching cookie.
+        const saved = state && cookieState === state ? await takeOAuthState(env, state) : null;
         let origin = saved?.kind === 'login' ? saved.origin : null;
+        const nonce = saved?.kind === 'login' ? String(saved.nonce || '') : '';
         const safeFallback = allowedAppUrls(env)[0] || url.origin;
-        const fail = msg => Response.redirect((isAllowedAppUrl(origin, env) ? normalizeAppUrl(origin) : safeFallback) + '#google-error=' + encodeURIComponent(msg), 302);
-        if (!state || !isAllowedAppUrl(origin, env)) return fail('Google login session is invalid or expired');
+        const fail = msg => redirectWithCookie((isAllowedAppUrl(origin, env) ? normalizeAppUrl(origin) : safeFallback) + '#google-error=' + encodeURIComponent(msg), clearCookie);
+        if (!state || !isAllowedAppUrl(origin, env) || !nonce) return fail('Google login session is invalid or expired — start again from the sign-in page');
         origin = normalizeAppUrl(origin);
         if (!code) return fail('Google login was cancelled');
         const clientId = env.GOOGLE_CLIENT_ID;
@@ -692,7 +756,19 @@ export default {
         if (!emailDomainAllowed(email, env)) return fail('Sign-in is limited to company email addresses');
         // Link by verified email: log into an existing account or create a new one.
         // Google emails are verified by Google, so these accounts skip email verification.
-        let user = await env.DB.prepare('SELECT id, username, twofa_secret FROM users WHERE email = ?').bind(email).first();
+        let user = await env.DB.prepare('SELECT id, username, twofa_secret, verified FROM users WHERE email = ?').bind(email).first();
+        if (user && !user.verified) {
+          // Someone signed up with this address but never proved they own it. Google just
+          // did, so the account becomes this person's: the unproven password, pending
+          // verify/reset links and any sessions stop working.
+          const salt = randomHex(16);
+          const passHash = await hashPassword('google-' + randomHex(16), salt, iterations);
+          await env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ?, pass_iterations = ?, verified = 1, twofa_secret = NULL, pending_twofa_secret = NULL WHERE id = ?')
+            .bind(passHash, salt, iterations, user.id).run();
+          await env.DB.prepare('DELETE FROM auth_tokens WHERE user_id = ?').bind(user.id).run();
+          await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+          user = { id: user.id, username: user.username, twofa_secret: null };
+        }
         if (!user) {
           const username = await uniqueUsername(env, email);
           const salt = randomHex(16);
@@ -709,10 +785,10 @@ export default {
         if (user.twofa_secret) {
           // 2FA users finish their login in the app (same temp-token step as password login)
           const tempToken = await issueAuthToken(env, user.id, '2fa', null, 5 * 60 * 1000);
-          return Response.redirect(origin + '#google-token=' + encodeURIComponent(tempToken) + '&username=' + encodeURIComponent(user.username) + '&twofa=1', 302);
+          return redirectWithCookie(origin + '#google-token=' + encodeURIComponent(tempToken) + '&nonce=' + nonce + '&twofa=1', clearCookie);
         }
         const token = await issueToken(env, user.id, 'Google Sign-In');
-        return Response.redirect(origin + '#google-token=' + encodeURIComponent(token) + '&username=' + encodeURIComponent(user.username), 302);
+        return redirectWithCookie(origin + '#google-token=' + encodeURIComponent(token) + '&nonce=' + nonce, clearCookie);
       }
 
       // Google Calendar callback — public (a redirect from Google). The user's
@@ -810,6 +886,8 @@ export default {
 
       // ---------- 2FA management ----------
       if (path === '/api/2fa/enable' && request.method === 'POST') {
+        const current = await env.DB.prepare('SELECT twofa_secret FROM users WHERE id = ?').bind(me.id).first();
+        if (current?.twofa_secret) return json({ error: '2FA is already on — turn it off with your current code first' }, 409);
         const secret = base32Encode(new Uint8Array(crypto.getRandomValues(new Uint8Array(20))));
         await env.DB.prepare('UPDATE users SET pending_twofa_secret = ? WHERE id = ?').bind(secret, me.id).run();
         const otpauth = `otpauth://totp/AUS%20Workspace:${encodeURIComponent(me.username)}?secret=${secret}&issuer=AUS%20Workspace&period=30&digits=6`;
@@ -819,10 +897,11 @@ export default {
       if (path === '/api/2fa/confirm' && request.method === 'POST') {
         const body = await readJson(request);
         const code = String(body?.code || '');
-        const user = await env.DB.prepare('SELECT pending_twofa_secret FROM users WHERE id = ?').bind(me.id).first();
+        const user = await env.DB.prepare('SELECT twofa_secret, pending_twofa_secret FROM users WHERE id = ?').bind(me.id).first();
+        if (user?.twofa_secret) return json({ error: '2FA is already on — turn it off with your current code first' }, 409);
         if (!user?.pending_twofa_secret) return json({ error: 'Start 2FA setup first' }, 400);
         if (!(await totpValid(user.pending_twofa_secret, code))) return json({ error: 'Incorrect code' }, 401);
-        await env.DB.prepare('UPDATE users SET twofa_secret = pending_twofa_secret, pending_twofa_secret = NULL WHERE id = ?').bind(me.id).run();
+        await env.DB.prepare('UPDATE users SET twofa_secret = pending_twofa_secret, pending_twofa_secret = NULL WHERE id = ? AND twofa_secret IS NULL').bind(me.id).run();
         return json({ ok: true, enabled: true });
       }
 
@@ -868,13 +947,15 @@ export default {
         // Remove everything the user owns or is part of
         const owned = await env.DB.prepare('SELECT board_id FROM boards WHERE owner_id = ?').bind(me.id).all();
         for (const b of (owned.results || [])) {
+          // Keep a tombstone so the id can't be re-created by someone else later.
+          await env.DB.prepare(`INSERT INTO board_deletions (board_id, owner_id, deleted_at) VALUES (?, ?, ?)
+            ON CONFLICT(board_id, owner_id) DO UPDATE SET deleted_at = excluded.deleted_at`).bind(b.board_id, me.id, Date.now()).run();
           await deleteBoardFiles(env, b.board_id);
           await env.DB.prepare('DELETE FROM whiteboard_elements WHERE board_id = ?').bind(b.board_id).run();
         }
         await env.DB.prepare('DELETE FROM board_integrations WHERE board_id IN (SELECT board_id FROM boards WHERE owner_id = ?)').bind(me.id).run();
         await env.DB.prepare('DELETE FROM boards WHERE owner_id = ?').bind(me.id).run();
         await env.DB.prepare('DELETE FROM board_shares WHERE owner_id = ? OR shared_with = ?').bind(me.id, user.username).run();
-        await env.DB.prepare('DELETE FROM board_deletions WHERE owner_id = ?').bind(me.id).run();
         await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(me.id).run();
         await env.DB.prepare('DELETE FROM auth_tokens WHERE user_id = ?').bind(me.id).run();
         await env.DB.prepare('DELETE FROM calendar_tokens WHERE user_id = ?').bind(me.id).run();
@@ -939,9 +1020,13 @@ export default {
             // A client that already synced this board (baseUpdatedAt > 0) is pushing a
             // board that was deleted since: never resurrect it — the client keeps its
             // unsynced changes as a copy instead. Brand-new boards (base 0) are unaffected.
-            if (typeof baseUpdatedAt === 'number' && baseUpdatedAt > 0) {
-              const tombstone = await env.DB.prepare('SELECT deleted_at FROM board_deletions WHERE board_id = ?').bind(boardId).first();
-              if (tombstone) return json({ rejected: true, deleted: true, deletedAt: tombstone.deleted_at });
+            // A deleted id belongs to its last owner for good: nobody else can re-create it,
+            // whatever base they send, so stale devices of former members can't push into it.
+            const tombstones = (await env.DB.prepare('SELECT owner_id, deleted_at FROM board_deletions WHERE board_id = ?').bind(boardId).all()).results || [];
+            const foreign = tombstones.find(t => t.owner_id !== me.id);
+            if (foreign) return json({ rejected: true, deleted: true, deletedAt: foreign.deleted_at });
+            if (tombstones.length && typeof baseUpdatedAt === 'number' && baseUpdatedAt > 0) {
+              return json({ rejected: true, deleted: true, deletedAt: tombstones[0].deleted_at });
             }
             try {
               await env.DB.prepare('INSERT INTO boards (board_id, owner_id, data, updated_at) VALUES (?, ?, ?, ?)')
@@ -1160,7 +1245,8 @@ export default {
         const webhookType = ['slack', 'discord', 'teams'].includes(body?.webhookType) ? body.webhookType : '';
         const notifyEmail = String(body?.notifyEmail || '').trim();
         if (webhookUrl && (!webhookType || !safeWebhookUrl(webhookUrl, webhookType))) return json({ error: 'Webhook URL does not match the selected provider' }, 400);
-        if (notifyEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(notifyEmail)) return json({ error: 'Invalid notification email' }, 400);
+        if (notifyEmail && (notifyEmail.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(notifyEmail))) return json({ error: 'Invalid notification email' }, 400);
+        if (notifyEmail && !emailDomainAllowed(notifyEmail, env)) return json({ error: 'Notifications can only go to company email addresses' }, 400);
         const f = n => body?.[n] ? 1 : 0;
         await env.DB.prepare(`INSERT INTO board_integrations (board_id, webhook_url, webhook_type, notify_email, notify_create, notify_move, notify_assign, notify_due, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1184,12 +1270,19 @@ export default {
         if (!cfg) return json({ ok: true, delivered: {} });
         const flag = 'notify_' + type;
         if (!cfg[flag]) return json({ ok: true, delivered: {} });
+        // Something will be sent: cap how much one user, and one board, can send.
+        if (!(await checkRateLimit(env, `event:${me.id}`, 60, 60 * 60 * 1000))
+          || !(await checkRateLimit(env, `event-board:${boardId}`, 120, 60 * 60 * 1000))) {
+          return json({ error: 'Too many notifications — try again later' }, 429);
+        }
         const msg = formatEventMessage(type, { ...body, username: me.username });
         const delivered = {};
         if (cfg.webhook_url && safeWebhookUrl(cfg.webhook_url, cfg.webhook_type || 'slack')) {
           delivered.webhook = await sendWebhook(cfg.webhook_url, cfg.webhook_type || 'slack', msg);
         }
-        if (cfg.notify_email) delivered.email = await sendEmail(env, cfg.notify_email, 'AUS Workspace — ' + (body.cardTitle || 'Card'), msg + '\n\n— sent from AUS Workspace');
+        if (cfg.notify_email && emailDomainAllowed(cfg.notify_email, env)) {
+          delivered.email = await sendEmail(env, cfg.notify_email, 'AUS Workspace — ' + (clip(body.cardTitle, 150) || 'Card'), msg + '\n\n— sent from AUS Workspace');
+        }
         return json({ ok: true, delivered });
       }
 
@@ -1235,11 +1328,14 @@ export default {
         if (!accessToken) return json({ error: 'Could not refresh Google access token' }, 502);
         const due = String(body?.due || '');
         const eventId = String(body?.eventId || '');
+        if (eventId && !GCAL_EVENT_ID_RE.test(eventId)) return json({ error: 'invalid eventId' }, 400);
+        if (due && !DATE_RE.test(due.slice(0, 10))) return json({ error: 'invalid due date' }, 400);
+        const cardKey = gcalCardKey(boardId, cardId);
         if (!due) {
-          await gcalDeleteEvent(env, accessToken, 'primary', eventId);
+          await gcalDeleteEvent(env, accessToken, eventId, cardKey);
           return json({ ok: true, removed: true });
         }
-        const id = await gcalUpsertEvent(env, accessToken, 'primary', eventId, String(body?.title || 'Task'), due.slice(0, 10));
+        const id = await gcalUpsertEvent(env, accessToken, eventId, cardKey, String(body?.title || 'Task').slice(0, 500), due.slice(0, 10));
         return json({ ok: true, eventId: id });
       }
 

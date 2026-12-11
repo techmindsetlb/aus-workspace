@@ -13,12 +13,17 @@ function appOrigin() {
 
 // Redirect the browser to the worker's Google OAuth entry point. The worker
 // exchanges the code server-side and bounces back with #google-token=...
+// A per-attempt nonce stays in this tab's sessionStorage; the return is accepted only
+// when the server echoes it, so a link carrying someone else's token is ignored.
+const GOOGLE_NONCE_KEY = 'aus_google_nonce';
 function googleLogin() {
   const btn = document.getElementById('googleBtn');
   if (btn) btn.disabled = true;
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  try { sessionStorage.setItem(GOOGLE_NONCE_KEY, nonce); } catch (e) {}
   const base = API_BASE;
   const origin = appOrigin();
-  location.href = base + '/api/auth/google' + (origin ? '?origin=' + encodeURIComponent(origin) : '');
+  location.href = base + '/api/auth/google?nonce=' + nonce + (origin ? '&origin=' + encodeURIComponent(origin) : '');
 }
 
 // Called at boot: if Google bounced us back with #google-token=..., store the
@@ -35,26 +40,45 @@ function handleGoogleReturn() {
   }
   const params = new URLSearchParams(h.slice(1));
   const token = params.get('google-token');
-  const username = params.get('username') || '';
   try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { location.hash = ''; }
   if (!token) return false;
+  let expected = '';
+  try { expected = sessionStorage.getItem(GOOGLE_NONCE_KEY) || ''; sessionStorage.removeItem(GOOGLE_NONCE_KEY); } catch (e) {}
+  if (!expected || params.get('nonce') !== expected) {
+    // Not a sign-in this tab started (e.g. a link someone sent): ignore the token.
+    checkAuth().then(() => { if (!AUTH.token) setAuthError('That Google sign-in link was not started here — sign in again'); });
+    return true;
+  }
   if (params.get('twofa')) {
     // Google user with 2FA enabled — finish with an authenticator code
-    auth2fa = { tempToken: token, username };
+    auth2fa = { tempToken: token, username: '' };
     showAuthScreen('');
     showAuthTab('login');
     set2faStep(true);
     return true;
   }
-  AUTH.token = token;
-  AUTH.username = username;
+  finishGoogleLogin(token);
+  return true;
+}
+
+// The account name comes from the server, never from the URL.
+async function finishGoogleLogin(token) {
+  try {
+    const res = await fetch(API_BASE + '/api/me', { headers: { Authorization: 'Bearer ' + token } });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.username) { showAuthScreen('Google sign-in failed — try again'); return; }
+    AUTH.token = token;
+    AUTH.username = j.username;
+  } catch (e) {
+    showAuthScreen('Could not reach the server — try again');
+    return;
+  }
   saveAuth();
   reloadAccountWorkspace();
   settings.syncEnabled = true;
   saveSettings();
   syncSettings();
   unlockApp(true);
-  return true;
 }
 
 function deviceName() {

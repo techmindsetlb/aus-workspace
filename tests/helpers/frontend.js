@@ -25,12 +25,17 @@ export function makeStub() {
   return stub;
 }
 
-export function loadFrontend({ fetch, storage = new Map() } = {}) {
+export function loadFrontend({ fetch, storage = new Map(), session = new Map() } = {}) {
   const stub = makeStub();
   const listeners = [];
   const context = {
     console: { ...console, warn: () => {} }, // the app logs expected sync failures with console.warn
-    URL, URLSearchParams, TextEncoder, TextDecoder, Blob: stub, FileReader: stub,
+    URL, URLSearchParams, TextEncoder, TextDecoder, Blob: stub, FileReader: stub, crypto: globalThis.crypto,
+    sessionStorage: {
+      getItem: k => (session.has(k) ? session.get(k) : null),
+      setItem: (k, v) => session.set(k, String(v)),
+      removeItem: k => session.delete(k),
+    },
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
     fetch: fetch || (async () => ({ ok: false, status: 0, json: async () => ({}) })),

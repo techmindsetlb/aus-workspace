@@ -236,7 +236,7 @@ function cardHTML(c, boardId, list, idx, fields) {
       const diff = Math.ceil((new Date(c.due) - new Date(today)) / (1000*60*60*24));
       if (diff === 1 && !done) { dueClass = 'due-soon'; dueLabel = '📅 Due tomorrow'; }
       else if (diff <= 3 && !done) { dueClass = 'due-soon'; dueLabel = '📅 Due in ' + diff + ' days'; }
-      else { dueLabel = '📅 ' + c.due; }
+      else { dueLabel = '📅 ' + esc(c.due); }
     }
     dueHTML = `<span class="card-due ${dueClass}">${dueLabel}</span>`;
   }

@@ -30,7 +30,7 @@ async function editCard(boardId, cardId) {
         </div>
         <div class="file-preview-info">
           <div class="file-preview-name">${esc(f.name)}</div>
-          <div class="file-preview-size">${formatFileSize(f.size)}</div>
+          <div class="file-preview-size">${esc(formatFileSize(f.size))}</div>
         </div>
         <button class="file-preview-remove" onclick="removeExistingFile('${boardId}','${cardId}','${f.id}')" title="Remove">✕</button>
       </div>
@@ -80,7 +80,7 @@ async function editCard(boardId, cardId) {
       </div>
       <div class="form-g">
         <label class="form-l"><i class="fa-regular fa-calendar"></i> Due Date <span style="color:var(--text-faint);font-weight:400">(optional)</span></label>
-        <input class="form-i" type="date" id="editDue" value="${card.due||''}">
+        <input class="form-i" type="date" id="editDue" value="${esc(card.due||'')}">
       </div>
       <div class="form-g">
         <label class="form-l"><i class="fa-regular fa-list-check"></i> Checklist <span style="color:var(--text-faint);font-weight:400">(optional)</span></label>
@@ -184,7 +184,7 @@ async function viewCard(boardId, cardId) {
   const labels = (card.labels || []).length ? `<div class="form-g"><label class="form-l">Labels</label><div class="card-labels">${(card.labels || []).map(l => `<span class="card-label" style="background:${l.color}22;color:${l.color};border-color:${l.color}66">${esc(l.name)}</span>`).join('')}</div></div>` : '';
   const assignees = (card.assignees || []).length ? `<div class="form-g"><label class="form-l">Assignees</label><div class="card-assignees">${(card.assignees || []).map(n => `<span class="assignee-avatar" style="background:${avatarColor(n)}" title="${esc(n)}">${esc(avatarInitial(n))}</span>`).join('')}</div></div>` : '';
   const prio = card.prio === 'high' ? '🔴 High' : card.prio === 'medium' ? '🟡 Medium' : card.prio === 'low' ? '🟢 Low' : '';
-  const due = card.due ? `<span class="card-due">📅 ${card.due}</span>` : '';
+  const due = card.due ? `<span class="card-due">📅 ${esc(card.due)}</span>` : '';
   const meta = (prio || due || tags) ? `<div class="form-g"><label class="form-l">Details</label><div class="card-meta">${prio ? `<span class="card-priority">${prio}</span>` : ''}${due}${tags}</div></div>` : '';
   const checklist = (card.checklist || []).length ? (() => {
     const d = card.checklist.filter(i => i.done).length;
@@ -236,7 +236,7 @@ async function viewCardFiles(boardId, cardId) {
           </div>
           <div class="file-viewer-info">
             <div class="file-viewer-name" onclick="${f.type.startsWith('image/') ? `openFileViewer('${f.id}')` : `viewFile('${f.id}')`}">${esc(f.name)}</div>
-            <div class="file-viewer-size">${formatFileSize(f.size)}</div>
+            <div class="file-viewer-size">${esc(formatFileSize(f.size))}</div>
           </div>
           <button class="btn btn-ghost btn-sm" onclick="downloadFile('${f.id}')" title="Download">
             <i class="fa-solid fa-download"></i>
@@ -274,7 +274,7 @@ async function viewFile(fileId) {
     } else if (file.type === 'application/pdf') {
       win.document.write(`<iframe src="${file.dataUrl}"></iframe>`);
     } else {
-      win.document.write(`<div class="fallback"><h2>📎 ${esc(file.name)}</h2><p>${formatFileSize(file.size)}</p><a href="${file.dataUrl}" download="${esc(file.name)}">⬇️ Click to Download</a></div>`);
+      win.document.write(`<div class="fallback"><h2>📎 ${esc(file.name)}</h2><p>${esc(formatFileSize(file.size))}</p><a href="${file.dataUrl}" download="${esc(file.name)}">⬇️ Click to Download</a></div>`);
     }
     win.document.title = file.name;
   } else {

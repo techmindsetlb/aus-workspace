@@ -436,7 +436,8 @@ async function pullAttachments() {
                 reader.onerror = reject;
                 reader.readAsDataURL(blob);
               });
-              await saveFileToDB({ id: meta.id, cardId: card.id, name: meta.name, size: meta.size, type: meta.type, dataUrl });
+              // Size and type come from the downloaded bytes, not from another member's board JSON.
+              await saveFileToDB({ id: meta.id, cardId: card.id, name: String(meta.name || 'file'), size: blob.size, type: (typeof meta.type === 'string' && meta.type) ? meta.type.slice(0, 200) : (blob.type || 'application/octet-stream'), dataUrl });
             } catch (e) {
               console.warn('attachment pull failed:', meta.name, e.message);
             }

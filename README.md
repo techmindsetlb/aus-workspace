@@ -24,7 +24,7 @@ It runs as one Node.js server (Infomaniak Node.js hosting) that serves the app a
 ## 🔐 Accounts & security
 
 - **Sign-up** needs a username, a work email (restricted to `ALLOWED_EMAIL_DOMAINS`) and a password of at least 10 characters. The account works only after the emailed verification link is opened. **Continue with Google** is also available.
-- **Two-factor authentication**: **Settings → Security → Enable 2FA** (Google Authenticator, Authy, 1Password…). Once on, every login asks for the code, including Google logins.
+- **Two-factor authentication**: **Settings → Security → Enable 2FA** (Google Authenticator, Authy, 1Password…). Once on, every login asks for the code, including Google logins. To change authenticator, turn 2FA off with the current code, then enable it again.
 - **Sessions**: Settings → Security lists every signed-in device and lets you sign them out. Sessions expire after 30 days.
 - **Password reset** by emailed link (30 minutes); a reset signs out every device.
 - **Account deletion** (password confirmed) removes your boards, files, shares and whiteboards.
@@ -84,7 +84,7 @@ Each person connects once (**Settings → Google Calendar**, or the prompt shown
 
 ### Integrations (Slack / Discord / Teams + email)
 
-Open **Edit Board → Integrations**, pick the platform, paste the webhook URL, tick the events, and **Save** (use **Send test** to check). Webhook URLs and email addresses stay on the server; only the board owner can change them. Email alerts go through the SMTP mailbox above.
+Open **Edit Board → Integrations**, pick the platform, paste the webhook URL, tick the events, and **Save** (use **Send test** to check). Webhook URLs and email addresses stay on the server; only the board owner can change them. Email alerts go through the SMTP mailbox above, only to addresses allowed by `ALLOWED_EMAIL_DOMAINS`, and at most 60 per user per hour. Webhook requests never follow redirects and time out after 10 seconds.
 
 ## 🧑‍💻 Development
 
