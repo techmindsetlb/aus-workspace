@@ -1,0 +1,10 @@
+node_modules/
+npm-debug.log*
+# Local configuration and data: never commit
+.env
+data/
+# Old Cloudflare tooling caches
+.wrangler/
+.wrangler-dry-run/
+.wrangler-logs/
+worker/
