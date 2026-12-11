@@ -1,4 +1,4 @@
-// Attachment bytes on disk: FILES_DIR/<boardId>/<fileId>. Metadata lives in the
+// Attachment bytes on disk: FILES_DIR/<boardId>/<fileId> (capitals encoded, see diskName). Metadata lives in the
 // `files` table. Ids are validated here as well as in the API, so a key can never
 // escape the directory.
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -7,10 +7,16 @@ import { randomBytes } from 'node:crypto';
 
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 
+// Ids are case-sensitive but Windows and macOS file systems are not, so _ABC and _abc
+// would share a folder. Each capital becomes '~' + its lowercase letter ('~' never
+// appears in an id), which keeps every id distinct on any file system. Lowercase ids,
+// which the app generates, keep their plain name.
+const diskName = id => id.replace(/[A-Z]/g, c => '~' + c.toLowerCase());
+
 export function createFileStore(dir) {
   const pathOf = (boardId, fileId) => {
     if (!ID_RE.test(boardId) || (fileId !== undefined && !ID_RE.test(fileId))) throw new Error('invalid file id');
-    return fileId === undefined ? join(dir, boardId) : join(dir, boardId, fileId);
+    return fileId === undefined ? join(dir, diskName(boardId)) : join(dir, diskName(boardId), diskName(fileId));
   };
   return {
     dir,

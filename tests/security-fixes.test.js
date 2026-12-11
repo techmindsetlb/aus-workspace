@@ -266,3 +266,22 @@ test('webhooks never follow redirects, time out, and report failures as not deli
     assert.equal(res.body.delivered.webhook, false);
   } finally { hook.restore(); }
 });
+
+// ---------- Attachment folders on case-insensitive file systems ----------
+
+test("board ids that differ only in case never share an attachment folder", async () => {
+  const w = await createWorkerEnv();
+  const alice = await createUser(w, 'alice');
+  const mallory = await createUser(w, 'mallory');
+  const auth = t => ({ Authorization: 'Bearer ' + t });
+  assert.equal((await putBoard(w, alice, board('_abc'))).status, 200);
+  const up = await w.fetch('/api/files?boardId=_abc&id=_f1', { method: 'PUT', headers: { ...auth(alice), 'Content-Type': 'text/plain' }, body: 'alice-file' });
+  assert.equal(up.status, 200);
+  assert.equal((await putBoard(w, mallory, board('_ABC'))).status, 200);
+  const other = await w.fetch('/api/files?boardId=_ABC&id=_f1', { method: 'PUT', headers: { ...auth(mallory), 'Content-Type': 'text/plain' }, body: 'mallory-file' });
+  assert.equal(other.status, 200);
+  assert.equal((await w.api('DELETE', '/api/board?boardId=_ABC', mallory)).status, 200);
+  const res = await w.fetch('/api/files?boardId=_abc&id=_f1', { headers: auth(alice) });
+  assert.equal(res.status, 200, "alice's attachment survives");
+  assert.equal(await res.text(), 'alice-file', 'and was not overwritten');
+});
