@@ -4,6 +4,7 @@
 
 // ===== NAVIGATION =====
 function switchView(view) {
+  if (view !== 'whiteboard') wbClose();
   currentView = view;
   document.querySelectorAll('.sidebar-nav-item').forEach(b => {
     b.classList.toggle('active', b.dataset.view === view);
@@ -15,6 +16,7 @@ function switchView(view) {
   if (view === 'tasks') renderMain();
   else if (view === 'calendar') renderCalendar();
   else if (view === 'focus') renderFocus();
+  else if (view === 'whiteboard') renderWhiteboard();
 }
 
 // ===== RENDER SIDEBAR HEADER =====

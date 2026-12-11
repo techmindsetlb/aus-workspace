@@ -299,6 +299,55 @@ function emailDomainAllowed(email, env) {
   return domains.includes(domain);
 }
 
+// ---------- WHITEBOARD ----------
+const WB_TYPES = new Set(['pen', 'rect', 'ellipse', 'line', 'arrow', 'text', 'note']);
+const WB_MAX_ELEMENTS = 5000;          // live elements per board
+const WB_MAX_ELEMENT_BYTES = 64 * 1024;
+const WB_MAX_CHANGES = 300;            // per request
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const finite = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
+/** Strict shape of a whiteboard element; anything else is rejected. */
+function validWhiteboardElement(el) {
+  if (!el || typeof el !== 'object' || Array.isArray(el) || !WB_TYPES.has(el.type)) return false;
+  const allowed = new Set(['type', 'x', 'y', 'w', 'h', 'points', 'color', 'fill', 'width', 'text', 'fontSize', 'z']);
+  if (Object.keys(el).some(k => !allowed.has(k))) return false;
+  const C = 1e6;
+  if (!finite(el.x, -C, C) || !finite(el.y, -C, C) || !finite(el.z ?? 0, -1e15, 1e15)) return false;
+  if (el.w !== undefined && !finite(el.w, -C, C)) return false;
+  if (el.h !== undefined && !finite(el.h, -C, C)) return false;
+  if (!COLOR_RE.test(String(el.color || ''))) return false;
+  if (el.fill !== undefined && el.fill !== null && !COLOR_RE.test(String(el.fill))) return false;
+  if (el.width !== undefined && !finite(el.width, 0.5, 40)) return false;
+  if (el.fontSize !== undefined && !finite(el.fontSize, 8, 120)) return false;
+  if (el.text !== undefined && (typeof el.text !== 'string' || el.text.length > 5000)) return false;
+  if (el.points !== undefined) {
+    if (!Array.isArray(el.points) || el.points.length > 10000) return false;
+    if (el.points.some(p => !Array.isArray(p) || p.length !== 2 || !finite(p[0], -C, C) || !finite(p[1], -C, C))) return false;
+  }
+  if ((el.type === 'pen' || el.type === 'line' || el.type === 'arrow') && !Array.isArray(el.points)) return false;
+  return serializedSize(el) <= WB_MAX_ELEMENT_BYTES;
+}
+
+// Increasing revision numbers for incremental polling (clients re-read a small
+// overlap window, so concurrent writes that commit out of order are not missed).
+let lastWhiteboardRev = 0;
+function nextWhiteboardRev() { lastWhiteboardRev = Math.max(Date.now(), lastWhiteboardRev + 1); return lastWhiteboardRev; }
+
+// Who has a whiteboard open (in memory per database; entries expire after 15 s).
+const presenceByDb = new WeakMap();
+function touchPresence(env, boardId, username) {
+  const now = Date.now();
+  let whiteboardPresence = presenceByDb.get(env.DB);
+  if (!whiteboardPresence) presenceByDb.set(env.DB, whiteboardPresence = new Map());
+  let users = whiteboardPresence.get(boardId);
+  if (!users) whiteboardPresence.set(boardId, users = new Map());
+  users.set(username, now);
+  for (const [name, at] of users) if (now - at > 15000) users.delete(name);
+  for (const [id, map] of whiteboardPresence) if (!map.size) whiteboardPresence.delete(id);
+  return [...users.keys()].filter(name => name !== username).sort();
+}
+
 function isBoardOwner(row, me) { return row && row.owner_id === me.id; }
 
 function json(obj, status = 200) {
@@ -1003,6 +1052,51 @@ export default {
         }
       }
 
+      // ---------- WHITEBOARD (one per board; same access as the board) ----------
+      if (path === '/api/whiteboard') {
+        const boardId = request.method === 'GET' ? (url.searchParams.get('boardId') || '') : '';
+        if (request.method === 'GET') {
+          if (!BOARD_ID_RE.test(boardId)) return json({ error: 'invalid boardId' }, 400);
+          const role = await boardRole(request, env, boardId, me.id, me.username);
+          if (!role) return json({ error: 'No access to this board' }, 403);
+          const since = Math.max(0, Number(url.searchParams.get('since') || 0)) || 0;
+          const rows = since
+            ? await env.DB.prepare('SELECT element_id, data, deleted, rev, updated_by FROM whiteboard_elements WHERE board_id = ? AND rev > ? ORDER BY rev LIMIT 10000').bind(boardId, since).all()
+            : await env.DB.prepare('SELECT element_id, data, deleted, rev, updated_by FROM whiteboard_elements WHERE board_id = ? AND deleted = 0 ORDER BY rev LIMIT 10000').bind(boardId).all();
+          const elements = (rows.results || []).map(r => {
+            let data = null;
+            try { data = JSON.parse(r.data); } catch (e) { /* skip */ }
+            return { id: r.element_id, data, deleted: !!r.deleted, rev: Number(r.rev), by: r.updated_by };
+          });
+          const rev = elements.reduce((m, e) => Math.max(m, e.rev), since);
+          return json({ elements, rev, role, viewers: touchPresence(env, boardId, me.username) });
+        }
+        if (request.method === 'POST') {
+          const body = await readJson(request);
+          const postBoardId = String(body?.boardId || '');
+          if (!BOARD_ID_RE.test(postBoardId)) return json({ error: 'invalid boardId' }, 400);
+          const role = await boardRole(request, env, postBoardId, me.id, me.username);
+          if (!role) return json({ error: 'No access to this board' }, 403);
+          if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
+          const changes = body?.changes;
+          if (!Array.isArray(changes) || changes.length === 0 || changes.length > WB_MAX_CHANGES) return json({ error: 'invalid changes' }, 400);
+          for (const c of changes) {
+            if (!c || !BOARD_ID_RE.test(String(c.id || ''))) return json({ error: 'invalid element id' }, 400);
+            if (!c.deleted && !validWhiteboardElement(c.data)) return json({ error: 'invalid element' }, 400);
+          }
+          const live = await env.DB.prepare('SELECT COUNT(*) AS n FROM whiteboard_elements WHERE board_id = ? AND deleted = 0').bind(postBoardId).first();
+          if (Number(live?.n || 0) + changes.filter(c => !c.deleted).length > WB_MAX_ELEMENTS) return json({ error: 'This whiteboard is full' }, 413);
+          let rev = 0;
+          for (const c of changes) {
+            rev = nextWhiteboardRev();
+            await env.DB.prepare(`INSERT INTO whiteboard_elements (board_id, element_id, data, deleted, rev, updated_by) VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(board_id, element_id) DO UPDATE SET data = excluded.data, deleted = excluded.deleted, rev = excluded.rev, updated_by = excluded.updated_by`)
+              .bind(postBoardId, c.id, c.deleted ? '{}' : JSON.stringify(c.data), c.deleted ? 1 : 0, rev, me.username).run();
+          }
+          return json({ ok: true, rev });
+        }
+      }
+
       // ---------- INTEGRATIONS (webhooks, email) ----------
       if (path === '/api/integrations' && request.method === 'GET') {
         const boardId = url.searchParams.get('boardId') || '';
@@ -1125,6 +1219,7 @@ export default {
 
 export {
   cleanupExpired,
+  validWhiteboardElement,
   toPublicUrl,
   hashToken,
   normalizeAppUrl,
