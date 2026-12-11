@@ -2447,3 +2447,30 @@ body::before {
   .wb-toolbar { top: auto; bottom: 12px; }
   .wb-board-select { max-width: 140px; }
 }
+
+/* ============================================================
+   NEW MEETING (Google Meet)
+   ============================================================ */
+.sidebar-meet-btn { margin-top: 4px; }
+.sidebar-meet-btn i { color: var(--accent); }
+.meet-when { display: grid; grid-template-columns: auto auto minmax(0, 1fr) 96px; gap: 8px; align-items: center; }
+.meet-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; white-space: nowrap; }
+.meet-radio input { accent-color: var(--accent); }
+.meet-duration { width: 100%; min-width: 0; }
+.meet-when .form-i { min-width: 0; }
+.meet-when input[type="datetime-local"]:disabled { opacity: 0.45; }
+.meet-pick-row { display: flex; gap: 8px; align-items: center; }
+.meet-pick-row .form-i { flex: 1; }
+.meet-count { color: var(--text-faint); font-weight: 400; margin-left: 4px; }
+.meet-members { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; margin-top: 6px; padding: 4px; border-radius: 10px; background: color-mix(in srgb, var(--text) 3%, transparent); }
+.meet-member { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--text); }
+.meet-member:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.meet-member.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.meet-member input { accent-color: var(--accent); }
+.meet-avatar { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.meet-hint { font-size: 12px; color: var(--text-faint); line-height: 1.5; margin-top: 4px; }
+.meet-result-title { font-size: 16px; font-weight: 600; color: var(--text); }
+.meet-link-row { display: flex; gap: 8px; margin-top: 14px; }
+.meet-link-row .form-i { flex: 1; font-family: ui-monospace, monospace; font-size: 13px; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 600px) { .meet-when { grid-template-columns: auto auto; } .meet-when .form-i { grid-column: span 2; } }

@@ -255,6 +255,32 @@ async function gcalDeleteEvent(env, accessToken, calendarId, eventId) {
   }).catch(() => {});
 }
 
+// Creates an event on the organizer's primary calendar with a Google Meet link and
+// emails the invitation to every attendee (Google sends it from the organizer's account).
+async function gcalCreateMeeting(env, accessToken, { summary, description, start, end, timeZone, attendees }) {
+  const base = env.GOOGLE_CALENDAR_API || 'https://www.googleapis.com/calendar/v3';
+  const body = {
+    summary, description,
+    start: { dateTime: new Date(start).toISOString(), timeZone },
+    end: { dateTime: new Date(end).toISOString(), timeZone },
+    attendees: attendees.map(email => ({ email })),
+    conferenceData: { createRequest: { requestId: randomHex(16), conferenceSolutionKey: { type: 'hangoutsMeet' } } },
+    guestsCanModify: false,
+  };
+  const res = await fetch(`${base}/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + accessToken },
+    body: JSON.stringify(body),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.error?.message || 'Google Calendar refused to create the meeting');
+  const meetUrl = j.hangoutLink || j.conferenceData?.entryPoints?.find(e => e.entryPointType === 'video')?.uri || '';
+  return {
+    meetUrl: /^https:\/\/meet\.google\.com\//.test(meetUrl) ? meetUrl : '',
+    eventUrl: /^https:\/\/(www\.)?google\.com\/calendar\//.test(j.htmlLink || '') ? j.htmlLink : '',
+  };
+}
+
 // Short-lived, single-use OAuth state (Google sign-in, Calendar connect).
 async function saveOAuthState(env, state, data) {
   await env.DB.prepare('DELETE FROM oauth_states WHERE expires_at <= ?').bind(Date.now()).run();
@@ -775,6 +801,13 @@ export default {
         return json({ users: [...new Set([owner?.username, ...(shares.results || []).map(r => r.username)].filter(Boolean))] });
       }
 
+      // Everyone with a verified account (usernames only — emails never leave the server).
+      // Used to invite teammates to a meeting. Limit who can sign up with ALLOWED_EMAIL_DOMAINS.
+      if (path === '/api/members' && request.method === 'GET') {
+        const rows = await env.DB.prepare('SELECT username FROM users WHERE verified = 1 ORDER BY username LIMIT 1000').all();
+        return json({ members: (rows.results || []).map(r => r.username) });
+      }
+
       // ---------- 2FA management ----------
       if (path === '/api/2fa/enable' && request.method === 'POST') {
         const secret = base32Encode(new Uint8Array(crypto.getRandomValues(new Uint8Array(20))));
@@ -1208,6 +1241,40 @@ export default {
         }
         const id = await gcalUpsertEvent(env, accessToken, 'primary', eventId, String(body?.title || 'Task'), due.slice(0, 10));
         return json({ ok: true, eventId: id });
+      }
+
+      // ---------- GOOGLE MEET (create a meeting from the user's Google account) ----------
+      if (path === '/api/meet' && request.method === 'POST') {
+        if (!(await checkRateLimit(env, `meet:${me.id}`, 20, 60 * 60 * 1000))) return json({ error: 'Too many meetings created — try again later' }, 429);
+        const body = await readJson(request);
+        const title = String(body?.title || '').trim().slice(0, 200) || 'Team meeting';
+        const description = String(body?.description || '').slice(0, 2000);
+        const now = Date.now();
+        const start = body?.start == null || body.start === 'now' ? now : Number(new Date(body.start));
+        const minutes = Number(body?.durationMinutes ?? 30);
+        if (!Number.isFinite(start) || start < now - 60 * 60 * 1000 || start > now + 366 * 24 * 60 * 60 * 1000) return json({ error: 'Invalid start time' }, 400);
+        if (!Number.isInteger(minutes) || minutes < 5 || minutes > 480) return json({ error: 'Duration must be between 5 and 480 minutes' }, 400);
+        let timeZone = 'UTC';
+        try { timeZone = new Intl.DateTimeFormat('en', { timeZone: String(body?.timeZone || 'UTC') }).resolvedOptions().timeZone; } catch { /* keep UTC */ }
+        const invited = Array.isArray(body?.attendees) ? [...new Set(body.attendees.map(u => String(u).toLowerCase()))] : [];
+        if (invited.length > 100) return json({ error: 'Invite at most 100 people' }, 400);
+        const emails = [];
+        for (const name of invited) {
+          if (name === me.username.toLowerCase()) continue;
+          const row = await env.DB.prepare('SELECT email FROM users WHERE LOWER(username) = ? AND verified = 1').bind(name).first();
+          if (!row?.email) return json({ error: `Unknown member: ${name}` }, 400);
+          emails.push(row.email);
+        }
+        const tok = await env.DB.prepare('SELECT refresh_token FROM calendar_tokens WHERE user_id = ?').bind(me.id).first();
+        if (!tok) return json({ error: 'Connect your Google account first', needsGoogle: true }, 400);
+        const accessToken = await gcalAccessToken(env, tok.refresh_token);
+        if (!accessToken) return json({ error: 'Google access expired — connect your Google account again', needsGoogle: true }, 400);
+        const result = await gcalCreateMeeting(env, accessToken, {
+          summary: title, description: description || `Created by ${me.username} in AUS Workspace`,
+          start, end: start + minutes * 60 * 1000, timeZone, attendees: emails,
+        });
+        if (!result.meetUrl) return json({ error: 'Google created the event but no Meet link — is Google Meet enabled for this account?', eventUrl: result.eventUrl }, 502);
+        return json({ ok: true, ...result, invited: emails.length });
       }
 
       return json({ error: 'not found' }, 404);
