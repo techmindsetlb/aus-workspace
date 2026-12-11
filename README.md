@@ -1,10 +1,10 @@
-# 🚀 AUS Workspace — Trello-style (test copy)
+# 🚀 AUS Workspace — Team Task Manager
 
 > ⚠️ **This is a test copy.** It uses its own storage keys (`abbass-workspace-trello`,
 > `abbass-settings-trello`, …) so it **never touches the data of the original app**.
 > Open it side-by-side with the original to compare. If you like it, swap it in.
 
-The personal task manager built for **Abbass Mokashar** — Web Developer (WordPress · Shopify · Framer · Custom Development · Beirut, Lebanon).
+A local-first team task manager for AUS, with kanban boards, shared work, calendar planning, focus sessions and optional cloud synchronization.
 
 Designed to match [abbassmokashar.github.io/website](https://abbassmokashar.github.io/website) — dark developer aesthetic with the signature mint-to-teal gradient, **Syne + Space Grotesk** typography.
 
@@ -27,6 +27,9 @@ aus-workspace/
 │   └── style.css           # All styling — dark theme, mint gradient, responsive layout
 ├── js/
 │   └── app.js              # The entire app — state, rendering, drag & drop, sync (~4,600 lines)
+├── tests/
+│   └── security.test.js    # Security and validation regression tests
+├── package.json            # Node 24 syntax-check and test commands
 ├── worker/                 # Cloudflare Worker backend (accounts, cloud sync, attachments)
 │   ├── index.js            # API routes — auth, boards, shares, files, integrations, calendar
 │   ├── schema.sql          # D1 schema — users, sessions, boards, shares, integrations
@@ -94,7 +97,7 @@ npx serve .
 ## 🛠️ How to Use
 
 1. Open `index.html` in any browser — or better, host it on GitHub Pages / serve it locally
-2. **Log in** (or **Sign up** — username + email + password; an email verification link is sent if you add an email)
+2. **Log in** (or **Sign up** — username + required work email + a password of at least 10 characters; verify the emailed link before logging in)
 3. Click a board, then **Add a card** on any column (or the header's **Add Task**)
 4. Drag cards between columns to move them; double-click a list title (or use `…`) to rename/delete it
 5. Open a card to add labels, assignees, comments, checklist, due date & attachments
@@ -103,7 +106,7 @@ npx serve .
 
 ## 🔐 Account security
 
-- **Email verification** — adding an email at signup sends a verification link (24h). Accounts with an email can't log in until it's verified (a *Resend verification email* link appears). Google sign-ins are verified automatically by Google.
+- **Email verification** — a work email is required for password-based signup. A 24-hour verification link is sent, and no authenticated session is issued until the address is verified. Google sign-ins are verified automatically by Google.
 - **Forgot password** — on the login screen: **Customize → Worker URL** is not needed; simply use the login screen's **Resend verification email** flow for verification, and for passwords use the emailed **reset link** (30 min). Resetting a password logs out every device.
 - **Two-factor authentication (2FA)** — **Customize → Security → Enable 2FA** shows a TOTP secret you add to Google Authenticator / Authy / 1Password. After that, every login (password *and* Google) asks for the 6-digit code. Disable with a code.
 - **Active sessions** — **Customize → Security** lists every logged-in device (browser + OS), shows last-seen, and lets you revoke sessions remotely. The current session can't be revoked from the list (use Log out).
@@ -124,7 +127,7 @@ npx serve .
 The app is **local-first**: it always works offline, and syncs per board in the background when you're logged in. Accounts live on the worker:
 
 - **Sign up / Log in** — the login screen replaces the old PIN lock. Passwords are hashed with **PBKDF2 + salt** on the worker (the raw password never leaves your device); you get a session token stored locally.
-- **Per-board sync (D1)** — every board syncs independently with **last-write-wins** timestamps, so two people can edit the same shared board and the newer change wins per board.
+- **Per-board sync (D1)** — only boards changed on the current device are pushed. Each update carries the server revision it was based on; concurrent changes are rejected and the local work is preserved as a clearly named conflict copy instead of silently overwriting another user's work.
 - **Everything syncs** — not just boards: **settings** (theme, logo, quote, reminders), **focus-timer sessions**, and **attachments** all sync too. The only device-local data are your session token and per-day reminder flags (by design).
 - **Sharing** — the board owner can share with any registered username (Edit Board → Share with). Shared boards appear in the other user's sidebar; owners can unshare anytime. Boards are private by default — only you (and people you share with) can see them.
 - **Attachments (KV)** — files sync under per-board namespaces, and only authorized users of that board can download them.
@@ -143,7 +146,24 @@ npx wrangler deploy
 > The worker deploys under the name `abbass-workspace-accounts` (see `wrangler.toml`)
 > so it never clashes with the original app's sync worker.
 
-**Security notes:** passwords are salted + PBKDF2-hashed server-side (not stored in plaintext); sessions are random tokens that expire on logout. Cloudflare Workers + D1 + KV have a generous free tier (no payment method needed for basic use).
+**Security notes:** passwords are salted and PBKDF2-hashed server-side with a per-account iteration count and automatic upgrade for legacy hashes. New passwords require at least 10 characters. Sessions expire after 30 days and can be revoked remotely. Authentication endpoints are rate-limited, OAuth/recovery redirects use an explicit allowlist, 2FA is activated only after TOTP confirmation, and rich notes are sanitized before storage and display.
+
+Set `APP_URLS` in `worker/wrangler.toml` to the exact comma-separated application URLs allowed to receive authentication callbacks. Production currently allows the GitHub Pages application and `https://tasks.aus.swiss`; add staging URLs explicitly rather than accepting arbitrary redirect destinations.
+
+### Verification before deployment
+
+With Node.js 24 or newer:
+
+```bash
+npm run check
+npm test
+```
+
+These commands validate both JavaScript entry points and run the security regression suite.
+
+For Infomaniak Node.js hosting, use Node.js 24, `npm i` as the build command,
+`npm start` as the run command, and listening port `3000`. The included server
+uses the host-provided `PORT` automatically and exposes only the public app files.
 
 ### Google Sign-In (optional)
 
@@ -202,7 +222,7 @@ Now whenever you set, change, or remove a due date on a card, the matching all-d
 
 | Endpoint | Purpose |
 |----------|---------|
-| `POST /api/register` | Create account → returns session token |
+| `POST /api/register` | Create an account and send the required email-verification link |
 | `POST /api/login` | Log in → returns session token |
 | `GET /api/auth/google` | Redirect to Google consent screen |
 | `GET /api/auth/google/callback` | Google bounce-back: exchanges code, returns `#google-token=` to the app |
@@ -220,7 +240,7 @@ Now whenever you set, change, or remove a due date on a card, the matching all-d
 | `POST /api/account/delete` | Delete account (password confirmed) |
 | `GET /api/boards` | List boards you own or that are shared with you |
 | `GET /api/board?boardId=` | Fetch one board (access-checked) |
-| `PUT /api/board?boardId=` | Push a board (LWW by `updatedAt`) |
+| `PUT /api/board?boardId=` | Push a validated board with optimistic-concurrency protection |
 | `DELETE /api/board?boardId=` | Delete a board (owner only) |
 | `GET /api/shares?boardId=` | List who a board is shared with |
 | `POST /api/share` | Share a board with a username (owner only) |

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AUS Workspace · Trello-style · Web Developer</title>
+  <title>AUS Workspace · Team Task Manager</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=Space+Grotesk:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -71,7 +71,7 @@
       <button class="auth-tab" id="authTabRegister" onclick="showAuthTab('register')">Sign up</button>
     </div>
     <input class="form-i auth-input" id="authUsername" placeholder="Username" autocomplete="username">
-    <input class="form-i auth-input" id="authEmail" placeholder="Email (for verification &amp; recovery)" autocomplete="email" style="display:none">
+    <input class="form-i auth-input" id="authEmail" type="email" placeholder="Work email (required)" autocomplete="email" style="display:none">
     <input class="form-i auth-input" type="password" id="authPassword" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter')authSubmit()">
     <div class="auth-resend" id="authForgot" style="display:none"><button class="auth-back" onclick="forgotPassword()">Forgot password?</button></div>
     <div class="auth-error" id="authError"></div>

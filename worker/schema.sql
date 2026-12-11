@@ -9,16 +9,24 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT,
   verified INTEGER DEFAULT 0,
   twofa_secret TEXT,
+  pending_twofa_secret TEXT,
+  pass_iterations INTEGER,
   created_at INTEGER NOT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   device TEXT,
-  last_seen INTEGER
+  last_seen INTEGER,
+  session_id TEXT,
+  expires_at INTEGER
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_session_id_unique ON sessions(session_id) WHERE session_id IS NOT NULL;
 
 -- One-time tokens: email verification, password reset, 2FA login step.
 CREATE TABLE IF NOT EXISTS auth_tokens (
@@ -53,6 +61,14 @@ CREATE TABLE IF NOT EXISTS board_shares (
   PRIMARY KEY (board_id, shared_with)
 );
 
+-- Deletion tombstones prevent an offline device from recreating a board deleted elsewhere.
+CREATE TABLE IF NOT EXISTS board_deletions (
+  board_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL,
+  PRIMARY KEY (board_id, owner_id)
+);
+
 -- Per-user non-board data (settings, focus sessions), keyed by user id.
 CREATE TABLE IF NOT EXISTS workspaces (
   key TEXT PRIMARY KEY,
@@ -79,4 +95,11 @@ CREATE TABLE IF NOT EXISTS calendar_tokens (
   refresh_token TEXT NOT NULL,
   email TEXT,
   updated_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (key, window_start)
 );

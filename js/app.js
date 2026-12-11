@@ -121,13 +121,48 @@ const STORAGE_KEY = 'abbass-workspace-trello';
 const SETTINGS_KEY = 'abbass-settings-trello';
 const SESSIONS_KEY = 'abbass-sessions-trello';
 
+function storedAccountName() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('abbass-auth') || 'null');
+    return String(saved?.username || '').trim().toLowerCase();
+  } catch (e) { return ''; }
+}
+
+function scopedStorageKey(base) {
+  return `${base}:${storedAccountName() || 'anonymous'}`;
+}
+
+function getScopedStorage(base) {
+  const key = scopedStorageKey(base);
+  let value = localStorage.getItem(key);
+  // One-time compatibility migration for the original single-account storage.
+  const account = storedAccountName();
+  if (value === null && account) {
+    const markerKey = 'aus-storage-migration-owner';
+    let migrationOwner = localStorage.getItem(markerKey);
+    if (!migrationOwner) {
+      migrationOwner = account;
+      localStorage.setItem(markerKey, account);
+    }
+    if (migrationOwner === account) {
+      value = localStorage.getItem(base);
+      if (value !== null) localStorage.setItem(key, value);
+    }
+  }
+  return value;
+}
+
+function setScopedStorage(base, value) {
+  localStorage.setItem(scopedStorageKey(base), value);
+}
+
 // The only account that receives the preloaded AIAAS company board.
 // Every other account starts empty and sees only boards shared with them.
 // Change this if your own username differs from 'abbass'.
 const AIAAS_OWNER = 'abbass';
 const FILE_DB_NAME = 'abbass-files-trello';
 const FILE_DB_VERSION = 1;
-const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
+const MAX_FILE_SIZE = 20 * 1024 * 1024; // Cloud sync-safe maximum
 const IMG_MAX_DIM = 1920; // max image dimension for compression
 
 // ===== INDEXEDDB FILE STORAGE =====
@@ -282,7 +317,7 @@ async function handleFileSelect(inputId, previewId) {
 
   for (const file of input.files) {
     if (file.size > MAX_FILE_SIZE) {
-      toast(`"${file.name}" exceeds 50MB limit!`, 'err');
+      toast(`"${file.name}" exceeds the 20 MB limit!`, 'err');
       continue;
     }
 
@@ -369,14 +404,14 @@ let settings = loadSettings();
 
 function loadSettings() {
   try {
-    const s = localStorage.getItem(SETTINGS_KEY);
+    const s = getScopedStorage(SETTINGS_KEY);
     if (s) { const p = JSON.parse(s); if (p.theme) return p; }
   } catch(e) {}
   return { theme: 'midnight', logoStyle: 'emoji-name', quote: 'ship it — one task at a time 🚀', syncEnabled: true, syncUrl: 'https://abbass-workspace-accounts.techmindset-leb.workers.dev', reminders: true, calendarSync: false };
 }
 
 function saveSettings() {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch(e) {}
+  try { setScopedStorage(SETTINGS_KEY, JSON.stringify(settings)); } catch(e) {}
   bumpWorkspaceSync();
 }
 
@@ -385,7 +420,7 @@ function bumpWorkspaceSync() {
   try {
     const m = boardMeta();
     const now = Date.now();
-    if (!m.workspace || m.workspace < now) m.workspace = now;
+    m.workspaceDirty = Math.max(Number(m.workspaceDirty || 0), now);
     saveBoardMeta(m);
   } catch(e) {}
   scheduleSync();
@@ -422,10 +457,11 @@ function requireEdit() {
 
 // Registered usernames from the server — used to restrict card assignees to real accounts.
 let KNOWN_USERS = [];
-async function refreshUsers() {
+async function refreshUsers(boardId = activeBoardId) {
   if (!SYNC.enabled) return;
   try {
-    const res = await fetch(SYNC.url + '/api/users', { headers: authHeaders() });
+    const suffix = boardId ? '?boardId=' + encodeURIComponent(boardId) : '';
+    const res = await fetch(SYNC.url + '/api/users' + suffix, { headers: authHeaders() });
     if (res.ok) { const j = await res.json(); KNOWN_USERS = Array.isArray(j.users) ? j.users : []; }
   } catch (e) { /* offline — keep last known list */ }
 }
@@ -460,7 +496,7 @@ const WEEKDAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
 function loadState() {
   try {
-    const s = localStorage.getItem(STORAGE_KEY);
+    const s = getScopedStorage(STORAGE_KEY);
     if (s) { const p = JSON.parse(s); if (p?.boards?.length) { p.boards = migrateBoards(p.boards); return p; } }
   } catch(e) {}
   // Fresh accounts start EMPTY — no demo boards. You only see boards you own
@@ -469,14 +505,30 @@ function loadState() {
 }
 
 function save() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
   try {
+    let previous = { boards: [] };
+    try { previous = JSON.parse(getScopedStorage(STORAGE_KEY) || '{"boards":[]}'); } catch (e) {}
+    const previousById = new Map((previous.boards || []).map(b => [b.id, JSON.stringify(b)]));
+    const currentIds = new Set(state.boards.map(b => b.id));
     const m = boardMeta();
+    if (!m.dirtyBoards || typeof m.dirtyBoards !== 'object') m.dirtyBoards = {};
+    if (!m.deletedBoards || typeof m.deletedBoards !== 'object') m.deletedBoards = {};
     const now = Date.now();
-    state.boards.forEach(b => { if (!m[b.id] || m[b.id] < now) m[b.id] = now; });
-    if (!m.workspace || m.workspace < now) m.workspace = now;
+    state.boards.forEach(b => {
+      if (previousById.get(b.id) !== JSON.stringify(b)) {
+        m.dirtyBoards[b.id] = now;
+        delete m.deletedBoards[b.id];
+      }
+    });
+    (previous.boards || []).forEach(b => {
+      if (!currentIds.has(b.id)) {
+        m.deletedBoards[b.id] = now;
+        delete m.dirtyBoards[b.id];
+      }
+    });
     saveBoardMeta(m);
   } catch(e) {}
+  try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
   scheduleSync();
 }
 
@@ -500,17 +552,51 @@ function seedAIAASBoard() {
 
 function loadSessions() {
   try {
-    const s = localStorage.getItem(SESSIONS_KEY);
+    const s = getScopedStorage(SESSIONS_KEY);
     if (s) { const p = JSON.parse(s); if (Array.isArray(p)) return p; }
   } catch(e) {}
   return [];
 }
 
 function saveSessions(sessions) {
-  try { localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions)); } catch(e) {}
+  try { setScopedStorage(SESSIONS_KEY, JSON.stringify(sessions)); } catch(e) {}
   bumpWorkspaceSync();
-}function uid() { return '_' + Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
-function esc(t) { if(!t)return ''; const d=document.createElement('div'); d.textContent=t; return d.innerHTML; }
+}
+function uid() { return '_' + Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
+function esc(t) {
+  return String(t ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[ch]);
+}
+
+function sanitizeRichHTML(value) {
+  const template = document.createElement('template');
+  template.innerHTML = String(value || '');
+  const allowed = new Set(['P', 'BR', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'UL', 'OL', 'LI', 'H3']);
+  const dangerous = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'LINK', 'META']);
+  const clean = node => {
+    [...node.childNodes].forEach(child => {
+      if (child.nodeType === Node.COMMENT_NODE) { child.remove(); return; }
+      if (child.nodeType !== Node.ELEMENT_NODE) return;
+      if (dangerous.has(child.tagName)) { child.remove(); return; }
+      clean(child);
+      if (!allowed.has(child.tagName)) { child.replaceWith(...child.childNodes); return; }
+      [...child.attributes].forEach(attr => child.removeAttribute(attr.name));
+    });
+  };
+  clean(template.content);
+  return template.innerHTML;
+}
+
+function richTextSummary(value, maxLength = 120) {
+  const div = document.createElement('div');
+  div.innerHTML = sanitizeRichHTML(value);
+  return (div.textContent || '').trim().substring(0, maxLength);
+}
+
+function localDateKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
 
 // ===== TRELLO-STYLE LISTS HELPERS =====
 // A board is now made of lists (columns); each list has its own cards array.
@@ -552,7 +638,7 @@ let editingActivity = [];
 function logActivity(card, text) {
   if (!card) return;
   if (!Array.isArray(card.activity)) card.activity = [];
-  card.activity.push({ id: uid(), text, at: Date.now() });
+  card.activity.push({ id: uid(), text, at: Date.now(), actor: AUTH.username || 'AUS' });
   if (card.activity.length > 100) card.activity = card.activity.slice(-100);
 }
 
@@ -620,8 +706,8 @@ function cardMatchesFilter(c, list, q) {
   if (boardFilter.prio.length && !boardFilter.prio.includes(c.prio)) return false;
   if (boardFilter.due.length) {
     const done = cardIsDone(c, list);
-    const today = new Date().toISOString().split('T')[0];
-    const weekEnd = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
+    const today = localDateKey();
+    const weekEnd = localDateKey(new Date(Date.now() + 7 * 86400000));
     const isOver = !!c.due && c.due < today && !done;
     const isToday = !!c.due && c.due === today && !done;
     const isWeek = !!c.due && c.due >= today && c.due <= weekEnd && !done;
@@ -633,7 +719,8 @@ function cardMatchesFilter(c, list, q) {
   }
   return true;
 }
-function toggleFilter(kind, val) {
+function toggleFilter(kind, val, encoded = false) {
+  if (encoded) val = decodeURIComponent(val);
   const arr = boardFilter[kind];
   const i = arr.indexOf(val);
   if (i === -1) arr.push(val); else arr.splice(i, 1);
@@ -898,8 +985,8 @@ function renderFieldsList(listId) {
 
 // ===== DUE-DATE REMINDERS =====
 const REMIND_KEY = 'abbass-reminded';
-function loadReminded() { try { return JSON.parse(localStorage.getItem(REMIND_KEY) || '{}'); } catch(e) { return {}; } }
-function saveReminded(m) { try { localStorage.setItem(REMIND_KEY, JSON.stringify(m)); } catch(e) {} }
+function loadReminded() { try { return JSON.parse(getScopedStorage(REMIND_KEY) || '{}'); } catch(e) { return {}; } }
+function saveReminded(m) { try { setScopedStorage(REMIND_KEY, JSON.stringify(m)); } catch(e) {} }
 function requestNotificationPermission() {
   if (!('Notification' in window)) return;
   if (Notification.permission === 'default') Notification.requestPermission();
@@ -908,7 +995,7 @@ function checkDueReminders(force = false) {
   if (settings.reminders === false) return;
   if (!('Notification' in window)) return;
   if (Notification.permission !== 'granted' && !force) return;
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDateKey();
   const reminded = loadReminded();
   let changed = false;
   state.boards.forEach(board => (board.lists || []).forEach(list => (list.cards || []).forEach(card => {
@@ -933,7 +1020,9 @@ function toast(msg, type='') {
   const c = document.getElementById('toastC');
   const t = document.createElement('div');
   t.className = 'toast' + (type ? ' '+type : '');
-  t.innerHTML = '<i class="fa-regular fa-circle-'+ (type==='ok'?'check':type==='err'?'xmark':'info') +'"></i> ' + msg;
+  const icon = document.createElement('i');
+  icon.className = 'fa-regular fa-circle-' + (type === 'ok' ? 'check' : type === 'err' ? 'xmark' : 'info');
+  t.append(icon, document.createTextNode(' ' + String(msg ?? '')));
   c.appendChild(t);
   setTimeout(() => t.remove(), 3000);
 }
@@ -957,6 +1046,13 @@ function saveAuth() { try { localStorage.setItem(AUTH_KEY, JSON.stringify(AUTH))
 function clearAuth() {
   AUTH = { token: '', username: '' };
   try { localStorage.removeItem(AUTH_KEY); } catch(e) {}
+}
+
+function reloadAccountWorkspace() {
+  settings = loadSettings();
+  state = loadState();
+  activeBoardId = state.boards[0]?.id || null;
+  boardRoles = {};
 }
 
 const SYNC = {
@@ -988,8 +1084,8 @@ function setSyncState(s, at) {
   } else el.textContent = '☁️ Sync error';
 }
 
-function boardMeta() { try { return JSON.parse(localStorage.getItem(BOARD_META_KEY) || '{}'); } catch(e) { return {}; } }
-function saveBoardMeta(m) { try { localStorage.setItem(BOARD_META_KEY, JSON.stringify(m)); } catch(e) {} }
+function boardMeta() { try { return JSON.parse(getScopedStorage(BOARD_META_KEY) || '{}'); } catch(e) { return {}; } }
+function saveBoardMeta(m) { try { setScopedStorage(BOARD_META_KEY, JSON.stringify(m)); } catch(e) {} }
 
 function scheduleSync() {
   if (!SYNC.enabled) return;
@@ -1002,32 +1098,72 @@ async function syncPush() {
   setSyncState('syncing');
   try {
     const meta = boardMeta();
-    const now = Date.now();
+    const dirtyBoards = meta.dirtyBoards || {};
+    const deletedBoards = meta.deletedBoards || {};
+    let failed = false;
+
+    for (const boardId of Object.keys(deletedBoards)) {
+      const res = await fetch(SYNC.url + '/api/board?boardId=' + encodeURIComponent(boardId), {
+        method: 'DELETE', headers: authHeaders()
+      });
+      if (res.status === 401) { onAuthExpired(); return; }
+      if (res.ok || res.status === 404 || res.status === 403) {
+        delete deletedBoards[boardId];
+        if (res.ok || res.status === 404) delete meta[boardId];
+      } else failed = true;
+    }
+
     for (const board of state.boards) {
       if (boardRoles[board.id] === 'viewer') continue; // view-only boards are never pushed back
-      const at = Math.max(meta[board.id] || 0, now);
+      const at = Number(dirtyBoards[board.id] || 0);
+      if (!at) continue;
       const res = await fetch(SYNC.url + '/api/board?boardId=' + encodeURIComponent(board.id), {
         method: 'PUT',
         headers: authHeaders(),
-        body: JSON.stringify({ data: board, updatedAt: at })
+        body: JSON.stringify({ data: board, updatedAt: at, baseUpdatedAt: Number(meta[board.id] || 0) })
       });
       const j = await res.json().catch(() => ({}));
       if (res.status === 401) { onAuthExpired(); return; }
-      if (!res.ok) { console.warn('board push failed:', board.id, j.error); continue; }
-      if (j.rejected) { await pullBoard(board.id); }
+      if (!res.ok) { console.warn('board push failed:', board.id, j.error); failed = true; continue; }
+      if (j.rejected) {
+        const conflictCopy = JSON.parse(JSON.stringify(board));
+        conflictCopy.id = uid();
+        conflictCopy.title = `${board.title} · Conflict copy`;
+        conflictCopy.owner = AUTH.username || '';
+        state.boards.push(conflictCopy);
+        dirtyBoards[conflictCopy.id] = Date.now();
+        try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+        await pullBoard(board.id);
+        // pullBoard updates its own metadata snapshot. Merge it back before the
+        // final save below and persist the server version alongside the local
+        // conflict copy so a page refresh cannot restore the stale original.
+        Object.assign(meta, boardMeta());
+        try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+        toast(`⚠️ Concurrent changes detected on ${board.title}. Your version was preserved as a conflict copy.`, 'err');
+      }
+      if (Number((meta.dirtyBoards || {})[board.id]) === at) delete dirtyBoards[board.id];
+      if (!j.rejected) meta[board.id] = at;
     }
-    // Per-user extra data (settings, focus sessions)
-    const wAt = Math.max(meta.workspace || 0, now);
-    const wres = await fetch(SYNC.url + '/api/workspace', {
-      method: 'PUT',
-      headers: authHeaders(),
-      body: JSON.stringify({ data: { settings, sessions: loadSessions() }, updatedAt: wAt })
-    });
-    const wj = await wres.json().catch(() => ({}));
-    if (wres.status === 401) { onAuthExpired(); return; }
-    if (!wres.ok) console.warn('workspace push failed:', wj.error);
-    else if (wj.rejected) await pullWorkspace();
-    setSyncState('synced', now);
+    const wAt = Number(meta.workspaceDirty || 0);
+    if (wAt) {
+      const wres = await fetch(SYNC.url + '/api/workspace', {
+        method: 'PUT',
+        headers: authHeaders(),
+        body: JSON.stringify({ data: { settings, sessions: loadSessions() }, updatedAt: wAt })
+      });
+      const wj = await wres.json().catch(() => ({}));
+      if (wres.status === 401) { onAuthExpired(); return; }
+      if (!wres.ok) { console.warn('workspace push failed:', wj.error); failed = true; }
+      else {
+        if (wj.rejected) await pullWorkspace();
+        if (Number(meta.workspaceDirty || 0) === wAt) delete meta.workspaceDirty;
+        if (!wj.rejected) meta.workspace = wAt;
+      }
+    }
+    meta.dirtyBoards = dirtyBoards;
+    meta.deletedBoards = deletedBoards;
+    saveBoardMeta(meta);
+    setSyncState(failed ? 'error' : 'synced', Date.now());
   } catch (e) {
     console.warn('sync push failed:', e.message);
     setSyncState('error');
@@ -1046,6 +1182,8 @@ async function pullBoard(boardId) {
   else state.boards[idx] = j.data;
   const meta = boardMeta();
   meta[boardId] = j.updatedAt;
+  if (meta.dirtyBoards) delete meta.dirtyBoards[boardId];
+  if (meta.deletedBoards) delete meta.deletedBoards[boardId];
   saveBoardMeta(meta);
   return true;
 }
@@ -1062,7 +1200,7 @@ async function pullWorkspace() {
     Object.assign(settings, d.settings);
     if (before !== JSON.stringify(settings)) {
       changed = true;
-      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch(e) {}
+      try { setScopedStorage(SETTINGS_KEY, JSON.stringify(settings)); } catch(e) {}
       document.documentElement.setAttribute('data-theme', settings.theme || 'midnight');
       renderSidebarHeader();
     }
@@ -1070,7 +1208,7 @@ async function pullWorkspace() {
   if (Array.isArray(d.sessions)) {
     const local = JSON.stringify(loadSessions());
     if (local !== JSON.stringify(d.sessions)) {
-      try { localStorage.setItem(SESSIONS_KEY, JSON.stringify(d.sessions)); } catch(e) {}
+      try { setScopedStorage(SESSIONS_KEY, JSON.stringify(d.sessions)); } catch(e) {}
       changed = true;
     }
   }
@@ -1098,37 +1236,46 @@ async function syncPull() {
     const j = await res.json();
     (j.boards || []).forEach(b => setBoardRole(b.boardId, b.role));
     const remote = new Map((j.boards || []).map(b => [b.boardId, b]));
+    const remoteDeleted = new Set((j.deletedBoards || []).map(b => b.boardId));
     let changed = false;
     let pruned = false;
     for (const board of state.boards.slice()) {
       const r = remote.get(board.id);
       const localAt = meta[board.id] || 0;
       if (r) {
-        if (r.updatedAt > localAt && await pullBoard(board.id)) changed = true;
+        if (r.updatedAt > localAt && await pullBoard(board.id)) { Object.assign(meta, boardMeta()); changed = true; }
         remote.delete(board.id);
       } else {
         // Not in the server's authorized list (owner + shares). Keep boards we
         // own (a fresh board may not have been pushed yet), but drop shared
         // boards we no longer have access to — you only see boards you were added to.
         const owned = !board.owner || String(board.owner).toLowerCase() === String(AUTH.username || '').toLowerCase();
-        if (!owned) {
+        if (!owned || remoteDeleted.has(board.id)) {
           state.boards = state.boards.filter(b => b.id !== board.id);
           delete meta[board.id];
           delete boardRoles[board.id];
           pruned = true;
           if (board.id === activeBoardId) activeBoardId = state.boards.length ? state.boards[0].id : null;
+        } else if (!(meta.deletedBoards || {})[board.id]) {
+          if (!meta.dirtyBoards || typeof meta.dirtyBoards !== 'object') meta.dirtyBoards = {};
+          meta.dirtyBoards[board.id] = meta.dirtyBoards[board.id] || Date.now();
         }
       }
     }
     if (pruned) {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
+      try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
       saveBoardMeta(meta);
       changed = true;
     }
     for (const [id] of remote) {
-      if (!state.boards.some(b => b.id === id) && await pullBoard(id)) changed = true;
+      if (!state.boards.some(b => b.id === id) && await pullBoard(id)) { Object.assign(meta, boardMeta()); changed = true; }
     }
-    if (await pullWorkspace()) changed = true;
+    if (await pullWorkspace()) { Object.assign(meta, boardMeta()); changed = true; }
+    if (changed) {
+      try { setScopedStorage(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
+    }
+    saveBoardMeta(meta);
+    if (Object.keys(meta.dirtyBoards || {}).length) scheduleSync();
     refreshUsers();
     setSyncState('synced', Date.now());
     renderSidebar();
@@ -1277,7 +1424,7 @@ function renderSidebar() {
   const list = document.getElementById('boardList');
   list.innerHTML = state.boards.map(b => `
     <button class="board-item${b.id === activeBoardId ? ' active' : ''}" data-board-id="${b.id}" onclick="switchBoard('${b.id}')">
-      <span class="board-item-icon" style="background:${COLOR_HEX[b.color]}22">${b.icon}</span>
+      <span class="board-item-icon" style="background:${COLOR_HEX[b.color]}22">${esc(b.icon)}</span>
       <span class="board-item-text">${esc(b.title)}</span>
       <span class="board-item-count">${boardCardCount(b)}</span>
     </button>
@@ -1292,6 +1439,7 @@ function switchBoard(id) {
   filterOpen = false;
   renderSidebar();
   renderMain();
+  refreshUsers(id);
 }
 
 // ===== TASKS VIEW =====
@@ -1310,6 +1458,7 @@ function renderMain() {
 
   const fields = board.fields || [];
   const viewer = isViewer();
+  const owner = activeBoardRole() === 'owner';
   const listsHTML = board.lists.map((list, li) => {
     let cards = list.cards || [];
     let hidden = 0;
@@ -1357,7 +1506,7 @@ function renderMain() {
   document.getElementById('mainContent').innerHTML = `
     <div class="main-header">
       <div class="main-header-left">
-        <div class="main-board-icon" style="background:${COLOR_HEX[board.color]}22">${board.icon}</div>
+        <div class="main-board-icon" style="background:${COLOR_HEX[board.color]}22">${esc(board.icon)}</div>
         <div>
           <div class="main-board-name">${esc(board.title)}</div>
           <div class="main-board-stats">${total} tasks · ${done} done · ${board.lists.length} lists</div>
@@ -1369,8 +1518,8 @@ function renderMain() {
         <button class="btn btn-accent btn-sm" onclick="addCard()"><i class="fa-solid fa-plus"></i> Add Task</button>`}
         <button class="btn btn-ghost btn-sm" onclick="openActivityFeed()" title="Board activity log"><i class="fa-solid fa-clock-rotate-left"></i></button>
         <button class="btn btn-ghost btn-sm" onclick="openArchive()" title="Archive — recover deleted cards"><i class="fa-solid fa-box-archive"></i>${(board.archive || []).length ? ` <span class="filter-count">${board.archive.length}</span>` : ''}</button>
-        ${viewer ? '' : `<button class="btn btn-ghost btn-sm" onclick="editBoard()"><i class="fa-solid fa-pen"></i></button>
-        <button class="btn btn-ghost btn-sm" onclick="delBoard()"><i class="fa-solid fa-trash-can"></i></button>`}
+        ${viewer ? '' : `<button class="btn btn-ghost btn-sm" onclick="editBoard()"><i class="fa-solid fa-pen"></i></button>`}
+        ${owner ? `<button class="btn btn-ghost btn-sm" onclick="delBoard()"><i class="fa-solid fa-trash-can"></i></button>` : ''}
       </div>
     </div>
     ${filterOpen ? filterPanelHTML(board) : ''}
@@ -1407,7 +1556,7 @@ function filterPanelHTML(board) {
   boardAllCards(board).forEach(({ card }) => (card.labels || []).forEach(l => { if (!(l.name in labelMap)) labelMap[l.name] = l.color; }));
   const labels = Object.keys(labelMap);
   const assignees = [...new Set(boardAllCards(board).map(({ card }) => (card.assignees || [])).flat())];
-  const chk = (kind, val, label) => `<label class="filter-opt"><input type="checkbox" ${boardFilter[kind].includes(val) ? 'checked' : ''} onchange="toggleFilter('${kind}','${val}')"><span>${label}</span></label>`;
+  const chk = (kind, val, label) => `<label class="filter-opt"><input type="checkbox" ${boardFilter[kind].includes(val) ? 'checked' : ''} onchange="toggleFilter('${kind}','${encodeURIComponent(val)}',true)"><span>${label}</span></label>`;
   return `
     <div class="filter-panel" id="filterPanel">
       <div class="filter-head">
@@ -1453,7 +1602,7 @@ function cardHTML(c, boardId, list, idx, fields) {
 
   let dueHTML = '';
   if (c.due) {
-    const today = new Date().toISOString().split('T')[0];
+    const today = localDateKey();
     let dueClass = '';
     let dueLabel = '';
     if (c.due < today && !done) {
@@ -1481,7 +1630,7 @@ function cardHTML(c, boardId, list, idx, fields) {
           ${labels}
           <div class="card-title">${esc(c.title)}</div>
           ${c.desc ? `<div class="card-desc">${esc(c.desc)}</div>` : ''}
-          ${c.notes && c.notes !== '<br>' ? `<div class="card-notes-preview">${c.notes}</div>` : ''}
+          ${c.notes && c.notes !== '<br>' ? `<div class="card-notes-preview">${sanitizeRichHTML(c.notes)}</div>` : ''}
           ${c.checklist && c.checklist.length > 0 ? (() => { const d = c.checklist.filter(i => i.done).length; const total = c.checklist.length; return `<div class="card-checklist-progress"><i class="fa-regular fa-list-check"></i> ${d}/${total}</div>`; })() : ''}
           <div class="card-meta">
             ${tags}
@@ -1781,7 +1930,7 @@ function addCard(listId) {
         <div class="cl-list" id="inpClList"></div>
       </div>
       <div class="form-g">
-        <label class="form-l"><i class="fa-solid fa-paperclip"></i> Attachments <span style="color:var(--text-faint);font-weight:400">(max 50MB each)</span></label>
+        <label class="form-l"><i class="fa-solid fa-paperclip"></i> Attachments <span style="color:var(--text-faint);font-weight:400">(max 20 MB each)</span></label>
         <div class="file-upload-zone" onclick="document.getElementById('inpFiles').click()" ondragover="this.classList.add('drag-over');event.preventDefault()" ondragleave="this.classList.remove('drag-over')" ondrop="event.preventDefault();this.classList.remove('drag-over');document.getElementById('inpFiles').files=event.dataTransfer.files;handleFileSelect('inpFiles','inpFilePreview')">
           <i class="fa-solid fa-cloud-arrow-up"></i>
           <span>Click or drag files here</span>
@@ -1806,8 +1955,8 @@ async function saveNewCard() {
   const list = board.lists.find(l => l.id === addCardListId) || board.lists[0];
   if (!list) { toast('Add a list first!', 'err'); return; }
   const notesEl = document.getElementById('inpNotes');
-  const notes = notesEl ? notesEl.innerHTML.trim() : '';
-  const desc = notes ? notes.replace(/<[^>]+>/g,'').trim().substring(0,120) : '';
+  const notes = notesEl ? sanitizeRichHTML(notesEl.innerHTML.trim()) : '';
+  const desc = notes ? richTextSummary(notes) : '';
   const tags = [...document.querySelectorAll('.form-tag.sel')].map(el => el.dataset.t);
   const prio = document.querySelector('.form-prio.sel')?.dataset.p || 'medium';
   const due = document.getElementById('inpDate').value || null;
@@ -1904,7 +2053,7 @@ async function editCard(boardId, cardId) {
           <span class="editor-sep"></span>
           <button class="editor-btn" onclick="fmtCmd('removeFormat')" title="Clear Formatting"><i class="fa-solid fa-eraser"></i></button>
         </div>
-        <div class="editor-area" id="editNotes" contenteditable="true" data-placeholder="Write your notes here...">${card.notes||''}</div>
+        <div class="editor-area" id="editNotes" contenteditable="true" data-placeholder="Write your notes here...">${sanitizeRichHTML(card.notes || '')}</div>
       </div>
       <div class="form-g">
         <label class="form-l"><i class="fa-regular fa-tags"></i> Tags</label>
@@ -1931,7 +2080,7 @@ async function editCard(boardId, cardId) {
         <div class="cl-list" id="editClList"></div>
       </div>
       <div class="form-g">
-        <label class="form-l"><i class="fa-solid fa-paperclip"></i> Attachments <span style="color:var(--text-faint);font-weight:400">(max 50MB each)</span></label>
+        <label class="form-l"><i class="fa-solid fa-paperclip"></i> Attachments <span style="color:var(--text-faint);font-weight:400">(max 20 MB each)</span></label>
         <div class="file-upload-zone" onclick="document.getElementById('editFiles').click()" ondragover="this.classList.add('drag-over');event.preventDefault()" ondragleave="this.classList.remove('drag-over')" ondrop="event.preventDefault();this.classList.remove('drag-over');document.getElementById('editFiles').files=event.dataTransfer.files;handleFileSelect('editFiles','editFilePreview')">
           <i class="fa-solid fa-cloud-arrow-up"></i>
           <span>Click or drag files here</span>
@@ -2044,7 +2193,7 @@ async function viewCard(boardId, cardId) {
       <button class="modal-close" onclick="closeModal()"><i class="fa-solid fa-xmark"></i></button>
     </div>
     <div class="modal-b">
-      ${card.notes ? `<div class="form-g"><label class="form-l">Notes</label><div class="card-notes-preview">${card.notes}</div></div>` : ''}
+      ${card.notes ? `<div class="form-g"><label class="form-l">Notes</label><div class="card-notes-preview">${sanitizeRichHTML(card.notes)}</div></div>` : ''}
       ${meta}${labels}${assignees}${checklist}${cf}${files}
       <div class="form-g">
         <label class="form-l">Comments &amp; Activity</label>
@@ -2176,8 +2325,8 @@ async function saveEdit(boardId, cardId) {
   };
   card.title = title;
   const notesEl = document.getElementById('editNotes');
-  card.notes = notesEl ? notesEl.innerHTML.trim() : '';
-  card.desc = card.notes ? card.notes.replace(/<[^>]+>/g,'').trim().substring(0,120) : '';
+  card.notes = notesEl ? sanitizeRichHTML(notesEl.innerHTML.trim()) : '';
+  card.desc = card.notes ? richTextSummary(card.notes) : '';
   card.tags = [...document.querySelectorAll('#editModal .form-tag.sel')].map(el => el.dataset.t);
   card.prio = document.querySelector('.form-prio.sel')?.dataset.p || 'medium';
   card.due = document.getElementById('editDue').value || null;
@@ -2353,6 +2502,11 @@ function openSettings() {
         <div class="form-hint" style="margin-bottom:6px">${syncStatusText()}</div>
         <button class="btn btn-ghost btn-sm" onclick="syncNow()"><i class="fa-solid fa-rotate"></i> Sync now</button>
       </div>
+      <div class="form-g">
+        <label class="form-l"><i class="fa-solid fa-file-export"></i> Data backup</label>
+        <button class="btn btn-ghost btn-sm" onclick="exportWorkspaceData()"><i class="fa-solid fa-download"></i> Export workspace JSON</button>
+        <div class="form-hint">Exports boards, tasks, settings and focus history. Attachment metadata is included; file contents remain in cloud/local attachment storage.</div>
+      </div>
     </div>
     <div class="modal-f">
       <button class="btn btn-ghost" onclick="closeModal()">Close</button>
@@ -2361,6 +2515,29 @@ function openSettings() {
   `);
   loadCalendarStatus();
   loadSecurity();
+}
+
+function exportWorkspaceData() {
+  const payload = {
+    format: 'aus-workspace-backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    account: AUTH.username || null,
+    state,
+    settings,
+    focusSessions: loadSessions()
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const date = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `aus-workspace-${AUTH.username || 'local'}-${date}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Workspace backup exported', 'ok');
 }
 
 // ===== PROFILE (account info · change password) =====
@@ -2385,7 +2562,7 @@ function openProfile() {
       <div class="form-g">
         <label class="form-l"><i class="fa-solid fa-key"></i> Change Password</label>
         <input class="form-i" type="password" id="cpCurrent" placeholder="Current password" autocomplete="current-password">
-        <input class="form-i" type="password" id="cpNew" placeholder="New password (min 6 characters)" autocomplete="new-password" style="margin-top:8px">
+        <input class="form-i" type="password" id="cpNew" placeholder="New password (min 10 characters)" autocomplete="new-password" style="margin-top:8px">
         <input class="form-i" type="password" id="cpConfirm" placeholder="Confirm new password" autocomplete="new-password" style="margin-top:8px" onkeydown="if(event.key==='Enter')changePassword()">
         <button class="btn btn-accent btn-sm" style="margin-top:10px" onclick="changePassword()"><i class="fa-solid fa-key"></i> Update password</button>
       </div>
@@ -2427,7 +2604,7 @@ async function changePassword() {
   const nw = document.getElementById('cpNew')?.value || '';
   const cf = document.getElementById('cpConfirm')?.value || '';
   if (!cur || !nw || !cf) { toast('Fill in all three password fields', 'err'); return; }
-  if (nw.length < 6) { toast('New password must be at least 6 characters', 'err'); return; }
+  if (nw.length < 10) { toast('New password must be at least 10 characters', 'err'); return; }
   if (nw !== cf) { toast('New passwords do not match', 'err'); return; }
   try {
     const res = await fetch(SYNC.url + '/api/change-password', {
@@ -2533,7 +2710,7 @@ async function loadSecurity() {
   </div>`);
   wrap.innerHTML = parts.join('');
   load2faStatus();
-  loadSessions();
+  loadActiveSessions();
 }
 
 async function load2faStatus() {
@@ -2597,7 +2774,7 @@ async function startDisable2fa() {
   } catch (e) { toast('Failed: ' + e.message, 'err'); }
 }
 
-async function loadSessions() {
+async function loadActiveSessions() {
   const el = document.getElementById('secSessions');
   if (!el) return;
   try {
@@ -2609,16 +2786,16 @@ async function loadSessions() {
           <div class="share-item">
             <span class="share-name">${esc(s.device)}${s.current ? ' <b>(this device)</b>' : ''}</span>
             <span class="archive-meta">last seen ${new Date(s.lastSeen).toLocaleString()}</span>
-            ${s.current ? '' : `<button onclick="revokeSession('${esc(s.token)}')" title="Log out this device"><i class="fa-solid fa-xmark"></i></button>`}
+            ${s.current ? '' : `<button onclick="revokeSession('${esc(s.id)}')" title="Log out this device"><i class="fa-solid fa-xmark"></i></button>`}
           </div>`).join('')
       : '<div class="form-hint">No active sessions.</div>';
   } catch (e) { el.innerHTML = '<div class="form-hint">Could not load sessions</div>'; }
 }
 
-async function revokeSession(token) {
+async function revokeSession(sessionId) {
   try {
-    const res = await fetch(SYNC.url + '/api/sessions?token=' + encodeURIComponent(token), { method: 'DELETE', headers: authHeaders() });
-    if (res.ok) { toast('Session revoked', 'ok'); loadSessions(); }
+    const res = await fetch(SYNC.url + '/api/sessions?id=' + encodeURIComponent(sessionId), { method: 'DELETE', headers: authHeaders() });
+    if (res.ok) { toast('Session revoked', 'ok'); loadActiveSessions(); }
     else toast('Could not revoke session', 'err');
   } catch (e) { toast('Failed: ' + e.message, 'err'); }
 }
@@ -2760,7 +2937,7 @@ async function editBoard() {
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
   editingFields = JSON.parse(JSON.stringify(board.fields || []));
-  const isOwner = !board.owner || board.owner === AUTH.username;
+  const isOwner = activeBoardRole() === 'owner';
   const shares = isOwner ? await fetchBoardShares(board.id) : [];
   const colorsHTML = COLORS.map(c =>
     `<div class="color-opt${board.color===c?' sel':''}" style="background:${COLOR_HEX[c]}" data-c="${c}" onclick="selCol(this)"></div>`
@@ -2781,7 +2958,7 @@ async function editBoard() {
       </div>
       <div class="form-g">
         <label class="form-l"><i class="fa-regular fa-face-smile"></i> Icon</label>
-        <input class="form-i" id="editBoardIcon" value="${board.icon}" maxlength="2">
+        <input class="form-i" id="editBoardIcon" value="${esc(board.icon)}" maxlength="2">
       </div>
       <div class="form-g">
         <label class="form-l"><i class="fa-regular fa-palette"></i> Color</label>
@@ -2992,6 +3169,7 @@ function saveEditBoard() {
 }
 
 function delBoard() {
+  if (activeBoardRole() !== 'owner') { toast('Only the board owner can delete this board', 'err'); return; }
   if (!requireEdit()) return;
   const board = state.boards.find(b => b.id === activeBoardId);
   if (!board) return;
@@ -3112,7 +3290,7 @@ function openActivityFeed() {
   if (!board) return;
   const entries = [];
   board.lists.forEach(list => (list.cards || []).forEach(card =>
-    (card.activity || []).forEach(a => entries.push({ text: a.text, card: card.title, list: list.title, at: a.at }))
+    (card.activity || []).forEach(a => entries.push({ text: a.text, card: card.title, list: list.title, at: a.at, actor: a.actor || 'Unknown' }))
   ));
   entries.sort((a, b) => (b.at || 0) - (a.at || 0));
   const top = entries.slice(0, 100);
@@ -3127,7 +3305,7 @@ function openActivityFeed() {
           <span class="feed-icon"><i class="fa-solid fa-clock-rotate-left"></i></span>
           <div class="comment-body">
             <div class="feed-text"><strong>${esc(e.card)}</strong> — ${esc(e.text)}</div>
-            <div class="comment-meta">${esc(e.list)} · ${fmtCommentTime(e.at)}</div>
+            <div class="comment-meta">${esc(e.actor)} · ${esc(e.list)} · ${fmtCommentTime(e.at)}</div>
           </div>
         </div>
       `).join('')}</div>`
@@ -3365,9 +3543,9 @@ function addComment() {
   const text = inp.value.trim();
   if (!text) return;
   const at = Date.now();
-  editingComments.push({ id: uid(), text, at });
+  editingComments.push({ id: uid(), text, at, actor: AUTH.username || 'AUS' });
   if (!Array.isArray(editingActivity)) editingActivity = [];
-  editingActivity.push({ id: uid(), text: 'Added a comment', at });
+  editingActivity.push({ id: uid(), text: 'Added a comment', at, actor: AUTH.username || 'AUS' });
   inp.value = '';
   renderCommentsList('editCommentsList');
 }
@@ -3390,8 +3568,8 @@ function renderCommentsList(listId) {
   if (!el) return;
   // Merge comments + automatic activity into one timeline (newest first, like Trello)
   const items = [];
-  editingComments.forEach(c => items.push({ kind: 'comment', id: c.id, text: c.text, at: c.at }));
-  (editingActivity || []).forEach(a => items.push({ kind: 'activity', id: a.id, text: a.text, at: a.at }));
+  editingComments.forEach(c => items.push({ kind: 'comment', id: c.id, text: c.text, at: c.at, actor: c.actor || 'Unknown' }));
+  (editingActivity || []).forEach(a => items.push({ kind: 'activity', id: a.id, text: a.text, at: a.at, actor: a.actor || 'Unknown' }));
   items.sort((a, b) => (b.at || 0) - (a.at || 0));
   el.innerHTML = items.length ? items.map(it => it.kind === 'comment'
     ? `
@@ -3399,16 +3577,16 @@ function renderCommentsList(listId) {
       <span class="comment-avatar">A</span>
       <div class="comment-body">
         <div class="comment-text">${esc(it.text)}</div>
-        <div class="comment-meta">${esc(AUTH.username || 'AUS')} · ${fmtCommentTime(it.at)}</div>
+        <div class="comment-meta">${esc(it.actor)} · ${fmtCommentTime(it.at)}</div>
       </div>
-      <button class="comment-del" onclick="delComment('${it.id}')" title="Delete comment"><i class="fa-regular fa-trash-can"></i></button>
+      ${(it.actor === (AUTH.username || 'AUS') || activeBoardRole() === 'owner') ? `<button class="comment-del" onclick="delComment('${it.id}')" title="Delete comment"><i class="fa-regular fa-trash-can"></i></button>` : ''}
     </div>`
     : `
     <div class="activity-item">
       <span class="activity-icon"><i class="fa-solid fa-clock-rotate-left"></i></span>
       <div class="comment-body">
         <div class="activity-text">${esc(it.text)}</div>
-        <div class="comment-meta">${esc(AUTH.username || 'AUS')} · ${fmtCommentTime(it.at)}</div>
+        <div class="comment-meta">${esc(it.actor)} · ${fmtCommentTime(it.at)}</div>
       </div>
     </div>`
   ).join('') : '<div class="comment-empty">No activity yet — moves and edits show up here automatically.</div>';
@@ -3457,7 +3635,7 @@ function renderCalendar() {
     });
   });
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDateKey();
 
   let dayCells = '';
   const totalCells = Math.ceil((firstDay + daysInMonth) / 7) * 7;
@@ -3515,7 +3693,7 @@ function renderCalendar() {
         <div class="calendar-task-list-title">📅 Tasks for ${selectedDate}</div>
         ${tasks.length === 0 ? '<div class="empty-state" style="padding:20px"><div class="empty-state-icon" style="font-size:24px">🚀</div><div class="empty-state-text" style="font-size:13px">No tasks due this day</div></div>' : tasks.map(t => `
           <div class="calendar-task-card" onclick="switchView('tasks');switchBoard('${t.boardId}')">
-            <span class="board-icon">${t.boardIcon}</span>
+            <span class="board-icon">${esc(t.boardIcon)}</span>
             <span class="task-card-title${t.done ? ' task-card-done' : ''}">${esc(t.title)}</span>
             <span class="task-card-board">${esc(t.boardName)}</span>
           </div>
@@ -3563,7 +3741,7 @@ function calendarToday() {
   const now = new Date();
   calendarState.year = now.getFullYear();
   calendarState.month = now.getMonth();
-  calendarState.selectedDate = now.toISOString().split('T')[0];
+  calendarState.selectedDate = localDateKey(now);
   renderCalendar();
 }
 
@@ -4177,6 +4355,7 @@ function handleGoogleReturn() {
   AUTH.token = token;
   AUTH.username = username;
   saveAuth();
+  reloadAccountWorkspace();
   settings.syncEnabled = true;
   saveSettings();
   syncSettings();
@@ -4236,6 +4415,7 @@ async function submit2fa() {
     AUTH.token = j.token;
     AUTH.username = username;
     saveAuth();
+    reloadAccountWorkspace();
     settings.syncEnabled = true;
     saveSettings();
     syncSettings();
@@ -4309,6 +4489,7 @@ async function authSubmit() {
   if (!username || !password) { setAuthError('Enter a username and password'); return; }
   if (!settings.syncUrl) settings.syncUrl = 'https://abbass-workspace-accounts.techmindset-leb.workers.dev';
   const isRegister = authTab === 'register';
+  if (isRegister && !email) { setAuthError('Enter your work email for verification and recovery'); return; }
   const btn = document.getElementById('authSubmitBtn');
   if (!btn) return;
   btn.disabled = true;
@@ -4331,9 +4512,22 @@ async function authSubmit() {
       set2faStep(true);
       return;
     }
+    if (isRegister && j.requiresVerification) {
+      showAuthTab('login');
+      const userInput = document.getElementById('authUsername');
+      const passInput = document.getElementById('authPassword');
+      if (userInput) userInput.value = username;
+      if (passInput) passInput.value = '';
+      setAuthError(j.verifySent === false
+        ? 'Account created, but the verification email could not be sent. Ask an administrator to check email delivery, then resend.'
+        : 'Account created — check your email, verify the account, then log in.');
+      showResend();
+      return;
+    }
     AUTH.token = j.token;
     AUTH.username = j.username;
     saveAuth();
+    reloadAccountWorkspace();
     settings.syncEnabled = true;
     saveSettings();
     syncSettings();
@@ -4344,7 +4538,7 @@ async function authSubmit() {
     setAuthError(e.message === 'Failed to fetch' ? 'Cannot reach the sync server — check the Worker URL in Customize, or try again later' : e.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = isRegister ? 'Sign up' : 'Log in';
+    btn.textContent = authTab === 'register' ? 'Sign up' : 'Log in';
   }
 }
 
@@ -4404,7 +4598,7 @@ function showResetModal() {
     <div class="modal-b">
       <div class="form-g">
         <label class="form-l"><i class="fa-solid fa-lock"></i> New password</label>
-        <input class="form-i" type="password" id="resetPass" placeholder="At least 6 characters">
+        <input class="form-i" type="password" id="resetPass" placeholder="At least 10 characters">
       </div>
       <div class="form-g">
         <label class="form-l"><i class="fa-solid fa-lock"></i> Confirm password</label>
@@ -4423,7 +4617,7 @@ async function submitReset() {
   const p1 = document.getElementById('resetPass')?.value || '';
   const p2 = document.getElementById('resetPass2')?.value || '';
   const err = document.getElementById('resetErr');
-  if (p1.length < 6) { if (err) err.textContent = 'Password must be at least 6 characters'; return; }
+  if (p1.length < 10) { if (err) err.textContent = 'Password must be at least 10 characters'; return; }
   if (p1 !== p2) { if (err) err.textContent = 'Passwords do not match'; return; }
   if (!resetToken) { if (err) err.textContent = 'Reset link is invalid or expired'; return; }
   try {
