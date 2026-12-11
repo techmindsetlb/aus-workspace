@@ -41,15 +41,18 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
 -- Existing databases: the worker adds these columns automatically at runtime
 -- (verified, twofa_secret on users; device, last_seen on sessions).
 
--- One row per board. board_id is the stable id stored inside the board JSON.
--- Last-write-wins per board (updated_at guard).
+-- One row per board. board_id is the stable id stored inside the board JSON
+-- and is globally unique (the worker looks boards up by board_id alone).
+-- Optimistic concurrency per board (updated_at guard).
 CREATE TABLE IF NOT EXISTS boards (
-  board_id TEXT NOT NULL,
+  board_id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
   data TEXT NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (board_id, owner_id)
+  updated_at INTEGER NOT NULL
 );
+-- Older databases were created with PRIMARY KEY (board_id, owner_id);
+-- this index enforces the same uniqueness there (the worker also creates it).
+CREATE UNIQUE INDEX IF NOT EXISTS boards_board_id_unique ON boards(board_id);
 
 -- Who a board is shared with (shared_with = target username).
 -- role: 'editor' (can edit cards/lists) or 'viewer' (read-only).

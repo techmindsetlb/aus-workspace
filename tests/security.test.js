@@ -149,3 +149,31 @@ test('owner board deletion records a tombstone before removing the board', async
   assert.ok(deletion);
   assert.ok(db.calls.indexOf(tombstone) < db.calls.indexOf(deletion));
 });
+
+test('creating a board id another user just created returns a conflict, not a 500', async () => {
+  const db = mockDb(sql => {
+    if (sql.includes('FROM sessions WHERE token')) return { user_id: 'user-2', last_seen: Date.now(), expires_at: Date.now() + 60_000 };
+    if (sql.includes('FROM users WHERE id')) return { id: 'user-2', username: 'other', email: 'o@example.com', verified: 1 };
+    if (sql.includes('SELECT owner_id, updated_at FROM boards')) return null; // not there yet when we check
+    if (sql.includes('SELECT updated_at FROM boards')) return { updated_at: 42 }; // but created before our INSERT
+    return null;
+  });
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => {
+    const st = prepare(sql);
+    if (sql.startsWith('INSERT INTO boards')) st.run = async () => { throw new Error('UNIQUE constraint failed: boards.board_id'); };
+    return st;
+  };
+  const response = await worker.fetch(
+    new Request('https://worker.example/api/board?boardId=board_1', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer valid-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: { id: 'board_1', title: 'Board', lists: [] }, updatedAt: 100 }),
+    }),
+    { ...env, DB: db },
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.rejected, true);
+  assert.equal(body.serverUpdatedAt, 42);
+});

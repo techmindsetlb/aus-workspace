@@ -121,6 +121,10 @@ const STORAGE_KEY = 'abbass-workspace-trello';
 const SETTINGS_KEY = 'abbass-settings-trello';
 const SESSIONS_KEY = 'abbass-sessions-trello';
 
+// Cloudflare Worker that provides accounts + sync (overridable in Settings).
+const DEFAULT_SYNC_URL = 'https://abbass-workspace-accounts.techmindset-leb.workers.dev';
+function apiBase() { return (settings.syncUrl || DEFAULT_SYNC_URL).trim().replace(/\/+$/, ''); }
+
 function storedAccountName() {
   try {
     const saved = JSON.parse(localStorage.getItem('abbass-auth') || 'null');
@@ -407,7 +411,7 @@ function loadSettings() {
     const s = getScopedStorage(SETTINGS_KEY);
     if (s) { const p = JSON.parse(s); if (p.theme) return p; }
   } catch(e) {}
-  return { theme: 'midnight', logoStyle: 'emoji-name', quote: 'ship it — one task at a time 🚀', syncEnabled: true, syncUrl: 'https://abbass-workspace-accounts.techmindset-leb.workers.dev', reminders: true, calendarSync: false };
+  return { theme: 'midnight', logoStyle: 'emoji-name', quote: 'ship it — one task at a time 🚀', syncEnabled: true, syncUrl: DEFAULT_SYNC_URL, reminders: true, calendarSync: false };
 }
 
 function saveSettings() {
@@ -2496,7 +2500,7 @@ function openSettings() {
       </div>
       <div class="form-g">
         <label class="form-l"><i class="fa-solid fa-link"></i> Worker URL</label>
-        <input class="form-i" id="editSyncUrl" value="${esc(settings.syncUrl || '')}" placeholder="https://abbass-workspace-accounts.techmindset-leb.workers.dev">
+        <input class="form-i" id="editSyncUrl" value="${esc(settings.syncUrl || '')}" placeholder="${DEFAULT_SYNC_URL}">
       </div>
       <div class="form-g">
         <div class="form-hint" style="margin-bottom:6px">${syncStatusText()}</div>
@@ -4321,8 +4325,8 @@ function appOrigin() {
 function googleLogin() {
   const btn = document.getElementById('googleBtn');
   if (btn) btn.disabled = true;
-  if (!settings.syncUrl) settings.syncUrl = 'https://abbass-workspace-accounts.techmindset-leb.workers.dev';
-  const base = (settings.syncUrl || '').trim().replace(/\/+$/, '');
+  if (!settings.syncUrl) settings.syncUrl = DEFAULT_SYNC_URL;
+  const base = apiBase();
   const origin = appOrigin();
   location.href = base + '/api/auth/google' + (origin ? '?origin=' + encodeURIComponent(origin) : '');
 }
@@ -4400,10 +4404,10 @@ async function submit2fa() {
   const code = document.getElementById('auth2faCode').value.trim();
   if (!code || !auth2fa) { setAuthError('Enter your 6-digit code'); return; }
   setAuthError('');
-  if (!settings.syncUrl) settings.syncUrl = 'https://abbass-workspace-accounts.techmindset-leb.workers.dev';
+  if (!settings.syncUrl) settings.syncUrl = DEFAULT_SYNC_URL;
   const btn = document.getElementById('authSubmitBtn');
   try {
-    const res = await fetch((settings.syncUrl || '').trim().replace(/\/+$/, '') + '/api/2fa/verify', {
+    const res = await fetch(apiBase() + '/api/2fa/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Device': deviceName() },
       body: JSON.stringify({ tempToken: auth2fa.tempToken, code })
@@ -4434,7 +4438,7 @@ async function resendVerify() {
   const username = (document.getElementById('authUsername').value || '').trim();
   if (!username) { setAuthError('Enter your username to resend'); return; }
   try {
-    const base = (settings.syncUrl || 'https://abbass-workspace-accounts.techmindset-leb.workers.dev').trim().replace(/\/+$/, '');
+    const base = apiBase();
     await fetch(base + '/api/resend-verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, origin: appOrigin() }) });
     setAuthError('📧 Verification email sent — check your inbox');
     hideResend();
@@ -4453,7 +4457,7 @@ async function forgotPassword() {
   const btn = document.getElementById('authForgot')?.querySelector('button');
   if (btn) btn.disabled = true;
   try {
-    const base = (settings.syncUrl || 'https://abbass-workspace-accounts.techmindset-leb.workers.dev').trim().replace(/\/+$/, '');
+    const base = apiBase();
     await fetch(base + '/api/forgot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, origin: appOrigin() }) });
     setAuthError('📧 If that account exists, a reset link is on its way — check your inbox');
   } catch (e) { setAuthError('Could not reach the server — try again later'); }
@@ -4487,7 +4491,7 @@ async function authSubmit() {
   const email = document.getElementById('authEmail') ? document.getElementById('authEmail').value.trim() : '';
   setAuthError('');
   if (!username || !password) { setAuthError('Enter a username and password'); return; }
-  if (!settings.syncUrl) settings.syncUrl = 'https://abbass-workspace-accounts.techmindset-leb.workers.dev';
+  if (!settings.syncUrl) settings.syncUrl = DEFAULT_SYNC_URL;
   const isRegister = authTab === 'register';
   if (isRegister && !email) { setAuthError('Enter your work email for verification and recovery'); return; }
   const btn = document.getElementById('authSubmitBtn');
@@ -4496,7 +4500,7 @@ async function authSubmit() {
   btn.textContent = isRegister ? 'Creating…' : 'Logging in…';
   try {
     const body = isRegister ? { username, password, email, origin: appOrigin() } : { username, password };
-    const res = await fetch((settings.syncUrl || '').trim().replace(/\/+$/, '') + (isRegister ? '/api/register' : '/api/login'), {
+    const res = await fetch(apiBase() + (isRegister ? '/api/register' : '/api/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Device': deviceName() },
       body: JSON.stringify(body)
@@ -4535,7 +4539,7 @@ async function authSubmit() {
     else if (isRegister && email && j.verifySent === true) toast('📧 Verification email sent — check your inbox', 'ok');
     unlockApp(true);
   } catch (e) {
-    setAuthError(e.message === 'Failed to fetch' ? 'Cannot reach the sync server — check the Worker URL in Customize, or try again later' : e.message);
+    setAuthError(e.message === 'Failed to fetch' ? 'Cannot reach the sync server — check the Worker URL in Settings, or try again later' : e.message);
   } finally {
     btn.disabled = false;
     btn.textContent = authTab === 'register' ? 'Sign up' : 'Log in';
@@ -4551,8 +4555,7 @@ function showAuthScreen(msg) {
 function unlockApp(justLoggedIn) {
   const s = document.getElementById('authScreen');
   if (s) s.classList.add('hidden');
-  initApp(true);
-  if (SYNC.enabled) syncPull();
+  initApp(true); // initApp already starts the first sync pull
 }
 
 function logout() {
@@ -4621,7 +4624,7 @@ async function submitReset() {
   if (p1 !== p2) { if (err) err.textContent = 'Passwords do not match'; return; }
   if (!resetToken) { if (err) err.textContent = 'Reset link is invalid or expired'; return; }
   try {
-    const base = (settings.syncUrl || 'https://abbass-workspace-accounts.techmindset-leb.workers.dev').trim().replace(/\/+$/, '');
+    const base = apiBase();
     const res = await fetch(base + '/api/reset', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: resetToken, password: p1 })
@@ -4656,6 +4659,10 @@ async function checkAuth() {
 }
 
 // ===== INIT =====
+// initApp runs again on every re-login (logout does not reload the page),
+// so background intervals must be registered only once.
+let backgroundTimersStarted = false;
+
 function initApp(showToast = true) {
   applyTheme(settings.theme);
   syncSettings();
@@ -4667,8 +4674,11 @@ function initApp(showToast = true) {
     requestNotificationPermission();
     checkDueReminders(true);
   }
-  setInterval(() => checkDueReminders(false), 300000);
-  setInterval(() => { if (SYNC.enabled && SYNC.state !== 'off') syncPull(); }, 60000);
+  if (!backgroundTimersStarted) {
+    backgroundTimersStarted = true;
+    setInterval(() => { if (AUTH.token) checkDueReminders(false); }, 300000);
+    setInterval(() => { if (SYNC.enabled && SYNC.state !== 'off') syncPull(); }, 60000);
+  }
   if (SYNC.enabled) syncPull();
 }
 

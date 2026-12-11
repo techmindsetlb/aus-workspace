@@ -203,6 +203,8 @@ async function ensureTablesNow(env) {
     try { await env.DB.prepare(sql).run(); } catch (e) { /* column already exists */ }
   }
   try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email IS NOT NULL').run(); } catch (e) {}
+  // Older databases keyed boards by (board_id, owner_id); every query treats board_id as unique.
+  try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS boards_board_id_unique ON boards(board_id)').run(); } catch (e) {}
   try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS sessions_session_id_unique ON sessions(session_id) WHERE session_id IS NOT NULL').run(); } catch (e) {}
   try { await env.DB.prepare('UPDATE sessions SET expires_at = created_at + ? WHERE expires_at IS NULL').bind(30 * 24 * 3600 * 1000).run(); } catch (e) {}
   try { await env.DB.prepare('DELETE FROM auth_tokens WHERE expires_at <= ?').bind(Date.now()).run(); } catch (e) {}
@@ -927,8 +929,15 @@ export default {
             await env.DB.prepare('UPDATE boards SET data = ?, updated_at = ? WHERE board_id = ?')
               .bind(JSON.stringify(data), updatedAt, boardId).run();
           } else {
-            await env.DB.prepare('INSERT INTO boards (board_id, owner_id, data, updated_at) VALUES (?, ?, ?, ?)')
-              .bind(boardId, me.id, JSON.stringify(data), updatedAt).run();
+            try {
+              await env.DB.prepare('INSERT INTO boards (board_id, owner_id, data, updated_at) VALUES (?, ?, ?, ?)')
+                .bind(boardId, me.id, JSON.stringify(data), updatedAt).run();
+            } catch (e) {
+              // Another user created this board id between our SELECT and INSERT.
+              const raced = await env.DB.prepare('SELECT updated_at FROM boards WHERE board_id = ?').bind(boardId).first();
+              if (!raced) throw e;
+              return json({ rejected: true, conflict: true, serverUpdatedAt: raced.updated_at });
+            }
             await env.DB.prepare('DELETE FROM board_deletions WHERE board_id = ? AND owner_id = ?').bind(boardId, me.id).run();
           }
           return json({ ok: true, updatedAt });

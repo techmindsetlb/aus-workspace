@@ -76,7 +76,7 @@ npx serve .
 - **📄 Copy Card & List** — Duplicate any card (attachments included) or copy a whole list with its cards
 - **🖼️ Card Covers** — Add a color band or an attached image as the card's cover, right from the card editor
 - **📋 Custom Fields** — Per-board fields (Text / Number / Date / Dropdown) for CRM-style data on cards, e.g. Client, Budget, Status
-- **🔔 Due-Date Reminders** — Browser notifications + toasts for overdue and due-today cards (toggle in Customize; one-time permission prompt)
+- **🔔 Due-Date Reminders** — Browser notifications + toasts for overdue and due-today cards (toggle in Settings; one-time permission prompt)
 - **↔️ Cross-Board Drag & Drop** — Drag a task and drop it on another board in the sidebar to move it
 - **🏷️ Smart Tags** — Dev, Client, Design, Content, Meeting, Urgent, Idea, Personal
 - **🔴 Priority Levels** — High / Medium / Low with color indicators
@@ -87,7 +87,7 @@ npx serve .
 - **📝 Rich Notes** — Bold, italic, lists, headings per task
 - **🔐 Accounts & Sharing** — Real username + password accounts (PBKDF2-hashed server-side) with session tokens. **Sign in with Google** is also supported. Share any board with colleagues by username — pick a role per person: **Editor** (can add/edit/move cards and lists) or **Viewer** (read-only — the app hides all editing controls and the server rejects writes). The PIN lock is replaced by this login screen
 - **🔔 Integrations** — Per-board Slack / Discord / Microsoft Teams webhooks + email alerts (card created, moved, assigned, due soon / overdue) — **Edit Board → Integrations**, with a test button
-- **📅 Google Calendar sync** — Connect your Google account once in **Customize → Google Calendar**; card due dates become all-day events in your calendar (toggle on/off, per user)
+- **📅 Google Calendar sync** — Connect your Google account once in **Settings → Google Calendar**; card due dates become all-day events in your calendar (toggle on/off, per user)
 - **🎨 Themes** — Midnight (default), Terminal, Deep Ocean, Light Slate
 - **💾 Auto-Save** — Everything persists in localStorage
 - **☁️ Cloud Sync** — Boards, settings, focus sessions & attachments sync across all your devices via Cloudflare Workers (D1 + KV)
@@ -107,10 +107,10 @@ npx serve .
 ## 🔐 Account security
 
 - **Email verification** — a work email is required for password-based signup. A 24-hour verification link is sent, and no authenticated session is issued until the address is verified. Google sign-ins are verified automatically by Google.
-- **Forgot password** — on the login screen: **Customize → Worker URL** is not needed; simply use the login screen's **Resend verification email** flow for verification, and for passwords use the emailed **reset link** (30 min). Resetting a password logs out every device.
-- **Two-factor authentication (2FA)** — **Customize → Security → Enable 2FA** shows a TOTP secret you add to Google Authenticator / Authy / 1Password. After that, every login (password *and* Google) asks for the 6-digit code. Disable with a code.
-- **Active sessions** — **Customize → Security** lists every logged-in device (browser + OS), shows last-seen, and lets you revoke sessions remotely. The current session can't be revoked from the list (use Log out).
-- **Account deletion** — **Customize → Security → Delete my account** asks for your password and permanently removes your boards, files, shares and data.
+- **Forgot password** — on the login screen: simply use the login screen's **Resend verification email** flow for verification, and for passwords use the emailed **reset link** (30 min). Resetting a password logs out every device.
+- **Two-factor authentication (2FA)** — **Settings → Security → Enable 2FA** shows a TOTP secret you add to Google Authenticator / Authy / 1Password. After that, every login (password *and* Google) asks for the 6-digit code. Disable with a code.
+- **Active sessions** — **Settings → Security** lists every logged-in device (browser + OS), shows last-seen, and lets you revoke sessions remotely. The current session can't be revoked from the list (use Log out).
+- **Account deletion** — **Settings → Security → Delete my account** asks for your password and permanently removes your boards, files, shares and data.
 - **Device names** — login/register sends a friendly device label (e.g. `Chrome · Windows`) so the sessions list is readable.
 
 ## 💻 Tech Stack
@@ -213,7 +213,7 @@ npx wrangler deploy
 Reuses the same Google OAuth client (step 1–4 above). One extra authorized redirect URI is needed:
 
 1. In the Google Cloud console, add `https://<your-worker>.workers.dev/api/calendar/callback` to **Authorized redirect URIs**.
-2. In the app: **Customize → Google Calendar → Connect Google Calendar** (asks for calendar permission, one time).
+2. In the app: **Settings → Google Calendar → Connect Google Calendar** (asks for calendar permission, one time).
 3. Toggle **Sync due dates to Google Calendar** on.
 
 Now whenever you set, change, or remove a due date on a card, the matching all-day event is created / updated / removed in your calendar. It's per-user: each person who connects gets their own calendar events (the event link is stored on the card).
