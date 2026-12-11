@@ -1,6 +1,6 @@
 // Database access for the API, with one small interface for both engines:
 //   db.prepare(sql).bind(...args).first() / .all() -> { results } / .run() -> { changes }
-// Production uses MariaDB (Infomaniak); local development and tests use SQLite.
+// Production uses MariaDB or MySQL 5.7+ (Infomaniak); local development and tests use SQLite.
 //
 // SQL is written once. The only dialect difference the API uses is the upsert:
 // queries are written as SQLite's  ON CONFLICT (...) DO UPDATE SET x = excluded.x
@@ -51,6 +51,21 @@ export async function openSqlite(file = ':memory:') {
   };
 }
 
+// MySQL 5.7 has no CREATE INDEX IF NOT EXISTS (MariaDB does), so indexes are created
+// plainly and an "index already exists" error (1061, ER_DUP_KEYNAME) is ignored.
+// This works on both servers.
+export async function migrateMySql(query) {
+  for (const s of schemaStatements('mariadb')) {
+    const plain = s.replace(/^CREATE INDEX IF NOT EXISTS/i, 'CREATE INDEX');
+    try {
+      await query(plain);
+    } catch (e) {
+      if (plain !== s && e && e.errno === 1061) continue;
+      throw e;
+    }
+  }
+}
+
 export async function openMariaDb({ host, port = 3306, user, password, database, ssl }) {
   const mysql = (await import('mysql2/promise')).default;
   const pool = mysql.createPool({
@@ -72,7 +87,7 @@ export async function openMariaDb({ host, port = 3306, user, password, database,
     dialect: 'mariadb',
     pool,
     prepare: sql => statement(exec, sql),
-    async migrate() { for (const s of schemaStatements('mariadb')) await pool.query(s); },
+    async migrate() { await migrateMySql(sql => pool.query(sql)); },
     async close() { await pool.end(); },
   };
 }

@@ -2,7 +2,7 @@
 
 A team task manager for AUS: kanban boards, sharing with roles, calendar planning, a shared whiteboard per board, one-click Google Meet meetings, and focus sessions. The app keeps working offline and syncs each board in the background when the connection is back.
 
-It runs as one Node.js server (Infomaniak Node.js hosting) that serves the app and its API from the same address, with MariaDB for data, the disk for attachments, and SMTP for email.
+It runs as one Node.js server (Infomaniak Node.js hosting) that serves the app and its API from the same address, with MariaDB or MySQL 5.7+ for data, the disk for attachments, and SMTP for email.
 
 ## 📋 Boards & visibility
 
@@ -47,9 +47,9 @@ How it is protected:
 
 ## 🖥️ Deploying on Infomaniak
 
-You need Infomaniak **Node.js hosting**, a **MariaDB database**, and a **mailbox** for sending (for example `noreply@aus.swiss`).
+You need Infomaniak **Node.js hosting**, a **MariaDB or MySQL (5.7 or newer) database**, and a **mailbox** for sending (for example `noreply@aus.swiss`).
 
-1. **Database**: in the Infomaniak manager → Databases, create a MariaDB database and a user with full rights on it. Note the host, name, user and password. The tables are created automatically when the app starts.
+1. **Database**: in the Infomaniak manager → Databases, create a database and a user with full rights on it. Note the host (e.g. `xxxx.myd.infomaniak.com`), name, user and password. MariaDB and MySQL 5.7+ both work, so there is no need to migrate an existing MySQL 5.7 server. The tables are created automatically when the app starts.
 2. **Mailbox**: create `noreply@aus.swiss` (or similar) and note its password. Mail is sent through `mail.infomaniak.com:587` (STARTTLS).
 3. **Node.js site**: create it with Node.js 24, point it at this repository (or upload the files), and set:
    - build command: `npm ci`
@@ -69,7 +69,8 @@ You need Infomaniak **Node.js hosting**, a **MariaDB database**, and a **mailbox
    | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional; see below |
 
 5. **Domain and HTTPS**: attach the domain (e.g. `tasks.aus.swiss`) to the site and enable the free Let's Encrypt certificate.
-6. **Backups**: add a scheduled task (Infomaniak cron) that runs `npm run backup` from the app folder every night. It writes a gzipped database dump plus a copy of the attachments to `BACKUP_DIR` (default `DATA_DIR/backups`) and keeps the last 14 (`BACKUP_KEEP`). Copy the backup folder off the server regularly too. To restore, stop the app and run `npm run restore -- <path to a backup .json.gz file>` (add `--force` to replace a database that already has users).
+6. **Check the database once**: before anyone signs up, run `npm run db-check` from the app folder (over SSH). It creates two throwaway users and tries every kind of query the app makes (sign-up, boards, sharing, attachments, whiteboard, settings, deletion), then removes them. It only runs on an empty database. If a line says FAIL, send the output to the developer.
+7. **Backups**: add a scheduled task (Infomaniak cron) that runs `npm run backup` from the app folder every night. It writes a gzipped database dump plus a copy of the attachments to `BACKUP_DIR` (default `DATA_DIR/backups`) and keeps the last 14 (`BACKUP_KEEP`). Copy the backup folder off the server regularly too. To restore, stop the app and run `npm run restore -- <path to a backup .json.gz file>` (add `--force` to replace a database that already has users).
 
 ### Google sign-in, Calendar sync and Meet (optional)
 
@@ -125,12 +126,12 @@ Without `SMTP_HOST`, emails (including verification links) are printed in the se
 ├── server/
 │   ├── index.js            # HTTP server: config, static files, security headers, /api
 │   ├── api.js              # API routes
-│   ├── db.js               # MariaDB (production) / SQLite (dev, tests) behind one interface
-│   ├── schema.sql          # Tables (MariaDB syntax; adapted automatically for SQLite)
+│   ├── db.js               # MariaDB / MySQL 5.7+ (production) or SQLite (dev, tests) behind one interface
+│   ├── schema.sql          # Tables (MariaDB/MySQL syntax; adapted automatically for SQLite)
 │   ├── files.js            # Attachment storage on disk
 │   ├── mail.js             # SMTP mailer
 │   └── backup.js           # Database + attachments backup and restore
-├── scripts/                # npm run check / backup / restore
+├── scripts/                # npm run check / backup / restore / db-check
 ├── tests/                  # node --test suites and helpers
 └── .env.example            # Configuration reference
 ```
