@@ -9,7 +9,8 @@
     "check": "node scripts/check.js",
     "test": "node --test",
     "backup": "node scripts/backup.js",
-    "restore": "node scripts/restore.js"
+    "restore": "node scripts/restore.js",
+    "db-check": "node scripts/db-check.js"
   },
   "engines": {
     "node": ">=24"
