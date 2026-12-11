@@ -81,10 +81,6 @@ function openSettings() {
         <div class="form-hint">Card due dates become all-day events in your calendar. Connect once, then toggle this on.</div>
       </div>
       <div class="form-g">
-        <label class="form-l"><i class="fa-solid fa-link"></i> Worker URL</label>
-        <input class="form-i" id="editSyncUrl" value="${esc(settings.syncUrl || '')}" placeholder="${DEFAULT_SYNC_URL}">
-      </div>
-      <div class="form-g">
         <div class="form-hint" style="margin-bottom:6px">${syncStatusText()}</div>
         <button class="btn btn-ghost btn-sm" onclick="syncNow()"><i class="fa-solid fa-rotate"></i> Sync now</button>
       </div>
@@ -226,7 +222,6 @@ async function loadCalendarStatus() {
 }
 
 async function connectCalendar() {
-  if (!SYNC.url) return;
   const origin = location.origin && location.origin !== 'null' ? location.origin : '';
   try {
     const res = await fetch(SYNC.url + '/api/calendar/connect' + (origin ? '?origin=' + encodeURIComponent(origin) : ''), { headers: authHeaders() });
@@ -414,7 +409,7 @@ function openDeleteAccount() {
 function syncStatusText() {
   if (!SYNC.enabled) return '☁️ Sync is off';
   if (SYNC.state === 'syncing') return '☁️ Syncing…';
-  if (SYNC.state === 'error') return '☁️ Last sync failed — check the Worker URL';
+  if (SYNC.state === 'error') return '☁️ Last sync failed — check your connection';
   return '☁️ Last synced: ' + (SYNC.lastSync ? new Date(SYNC.lastSync).toLocaleString() : 'never');
 }
 
@@ -445,10 +440,8 @@ function saveSettingsModal() {
   if (calSyncInput) settings.calendarSync = calSyncInput.checked;
 
   const syncInput = document.getElementById('editSync');
-  const syncUrlInput = document.getElementById('editSyncUrl');
   if (syncInput) {
     settings.syncEnabled = syncInput.checked;
-    settings.syncUrl = (syncUrlInput ? syncUrlInput.value : '').trim();
     const wasOn = SYNC.enabled;
     syncSettings();
     if (SYNC.enabled && !wasOn) {

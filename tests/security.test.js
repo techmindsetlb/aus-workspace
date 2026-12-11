@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, {
-  CORS,
   normalizeAppUrl,
   callbackOrigin,
   isAllowedAppUrl,
   safeWebhookUrl,
   validBoardPayload,
-} from '../worker/index.js';
+} from '../server/api.js';
+import { toMariaDbSql } from '../server/db.js';
 
 const env = {
   APP_URLS: 'https://techmindsetlb.github.io/aus-workspace,https://tasks.aus.swiss',
@@ -44,11 +44,17 @@ test('callback destinations require an exact allowlist match', () => {
   assert.equal(callbackOrigin({ origin: 'https://techmindsetlb.github.io/aus-workspace/' }, '', env), 'https://techmindsetlb.github.io/aus-workspace');
 });
 
-test('CORS permits the device header used by browser login', async () => {
-  assert.match(CORS['Access-Control-Allow-Headers'], /X-Device/);
-  const response = await worker.fetch(new Request('https://worker.example/api/login', { method: 'OPTIONS' }), env);
-  assert.equal(response.status, 204);
-  assert.match(response.headers.get('Access-Control-Allow-Headers'), /X-Device/);
+test('upserts are rewritten for MariaDB', () => {
+  assert.equal(
+    toMariaDbSql('INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT(a) DO UPDATE SET b = excluded.b, n = n + 1'),
+    'INSERT INTO t (a, b) VALUES (?, ?) ON DUPLICATE KEY UPDATE b = VALUES(b), n = n + 1',
+  );
+});
+
+test('API responses carry no CORS headers (the app is same-origin only)', async () => {
+  const response = await worker.fetch(new Request('https://worker.example/api/me'), { ...env, DB: mockDb() });
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
 });
 
 test('provider webhooks are restricted to their official HTTPS hosts', () => {
@@ -139,7 +145,7 @@ test('owner board deletion records a tombstone before removing the board', async
     {
       ...env,
       DB: db,
-      FILES: { async list() { return { keys: [], cursor: null }; }, async delete() {} },
+      FILES: { async deleteBoard() {} },
     },
   );
   assert.equal(response.status, 200);

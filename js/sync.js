@@ -3,8 +3,7 @@
    index.html loads them in order; see README "Frontend scripts". */
 
 // ===== ACCOUNTS & SYNC =====
-const AUTH_KEY = 'abbass-auth';
-const BOARD_META_KEY = 'abbass-board-meta';
+const BOARD_META_KEY = 'aus-sync-meta';
 
 let AUTH = { token: '', username: '' };
 let authTab = 'login';
@@ -24,6 +23,7 @@ function clearAuth() {
 }
 
 function reloadAccountWorkspace() {
+  fileDb = null; // reopen the attachment cache for this account
   settings = loadSettings();
   state = loadState();
   activeBoardId = state.boards[0]?.id || null;
@@ -39,8 +39,8 @@ const SYNC = {
 };
 
 function syncSettings() {
-  SYNC.url = (settings.syncUrl || '').trim().replace(/\/+$/, '');
-  SYNC.enabled = !!AUTH.token && !!SYNC.url && settings.syncEnabled !== false;
+  SYNC.url = API_BASE;
+  SYNC.enabled = !!AUTH.token && settings.syncEnabled !== false;
 }
 
 function authHeaders() {

@@ -11,10 +11,10 @@ const tick = () => new Promise(r => setTimeout(r, 5)); // keep Date.now() strict
 function device(w, username, token, storage) {
   // d.onFetch lets a test act "during" a request, e.g. keep editing while a push is in flight.
   const d = loadFrontend({ fetch: (url, init) => { d.onFetch?.(url, init); return w.fetch(url, init); }, storage });
-  d.storage.set('abbass-auth', JSON.stringify({ token, username }));
-  const settingsKey = `abbass-settings-trello:${username.toLowerCase()}`;
+  d.storage.set('aus-auth', JSON.stringify({ token, username }));
+  const settingsKey = `aus-settings:${username.toLowerCase()}`;
   if (!d.storage.has(settingsKey)) {
-    d.storage.set(settingsKey, JSON.stringify({ theme: 'midnight', syncEnabled: true, syncUrl: WORKER_URL }));
+    d.storage.set(settingsKey, JSON.stringify({ theme: 'midnight', syncEnabled: true }));
   }
   d.run('loadAuth(); reloadAccountWorkspace(); syncSettings(); SYNC.state = "synced"; true');
   d.get = expr => JSON.parse(d.run(`JSON.stringify(${expr})`) ?? 'null');
@@ -38,7 +38,7 @@ function device(w, username, token, storage) {
 }
 
 async function setup(...names) {
-  const w = createWorkerEnv();
+  const w = await createWorkerEnv();
   const tokens = {};
   for (const name of names) tokens[name] = await createUser(w, name);
   const serverBoard = id => {

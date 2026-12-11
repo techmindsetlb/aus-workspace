@@ -1,41 +1,17 @@
 /**
- * AUS Workspace — Accounts + Sync Worker
+ * AUS Workspace — API
  *
- * User accounts (username + password) with server-side PBKDF2 hashing and
- * bearer-token sessions. Data syncs per board (last-write-wins per board) and
- * boards can be shared with other users.
+ * Accounts (username + password, PBKDF2 server-side; optional Google sign-in
+ * and TOTP 2FA), bearer-token sessions (stored hashed), per-board sync with
+ * optimistic concurrency, board sharing with editor/viewer roles, attachments,
+ * integrations, Google Calendar and Meet, and the collaborative whiteboard.
  *
- * Endpoints (all but register/login/logout require `Authorization: Bearer <token>`):
- *   POST   /api/register   { username, password }      -> { token, username }
- *   POST   /api/login      { username, password }      -> { token, username }
- *   POST   /api/logout                                 -> { ok }
- *   GET    /api/me                                     -> { username }
- *   GET    /api/auth/google                            -> 302 to Google consent screen
- *   GET    /api/auth/google/callback                   -> 302 back to app with #google-token (public)
- *
- * Google login requires env vars GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET
- * (wrangler secrets), with the redirect URI <worker-url>/api/auth/google/callback
- * registered in the Google Cloud console.
- *   GET    /api/boards                                 -> { boards: [{ boardId, owner, updatedAt }] }
- *   GET    /api/board?boardId=                         -> { data, updatedAt, owner }
- *   PUT    /api/board   { boardId, data, updatedAt }   -> { ok } | { rejected, serverUpdatedAt }
- *   DELETE /api/board?boardId=                         (owner only)
- *   GET    /api/shares?boardId=                        -> { shares: [username] }
- *   POST   /api/share   { boardId, username }          (owner only)
- *   DELETE /api/share?boardId=&username=               (owner only)
- *   GET    /api/workspace                              -> per-user extra data (settings, focus sessions)
- *   PUT    /api/workspace { data, updatedAt }
- *   PUT/GET/DELETE /api/files?boardId=&id=             (raw file bytes in KV)
- *
- * Files are stored in Workers KV (not R2) so no payment method is required.
+ * Runs under server/index.js on Node.js:  api.fetch(request, env, ctx)
+ *   env: { DB (server/db.js), FILES (server/files.js), MAILER (server/mail.js), ...config }
+ *   ctx: { clientIp }
+ * The full endpoint list is in the README ("API").
  */
 
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device',
-  'Access-Control-Max-Age': '86400',
-};
 const SECURITY_HEADERS = {
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
@@ -54,6 +30,11 @@ const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
+
+/** The canonical public origin, never derived from the request's Host header. */
+function toPublicUrl(env) {
+  return allowedAppUrls(env)[0] || '';
+}
 
 function normalizeAppUrl(value) {
   if (typeof value !== 'string' || value.length > 500) return '';
@@ -141,104 +122,18 @@ async function uniqueUsername(env, email) {
   base = base.slice(0, 20);
   for (let i = 0; i < 10; i++) {
     const candidate = i === 0 ? base : base.slice(0, Math.max(3, 20 - 6)) + randomHex(4);
-    const exists = await env.DB.prepare('SELECT 1 FROM users WHERE username = ?').bind(candidate).first();
+    const exists = await env.DB.prepare('SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)').bind(candidate).first();
     if (!exists && USERNAME_RE.test(candidate)) return candidate;
   }
   return 'user' + randomHex(8);
 }
 
-// ---------- INTEGRATIONS (webhooks, email) ----------
-// One-time tokens for email verification, password reset and 2FA login steps.
-async function ensureTablesNow(env) {
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS board_integrations (
-    board_id TEXT PRIMARY KEY,
-    webhook_url TEXT,
-    webhook_type TEXT,
-    notify_email TEXT,
-    notify_create INTEGER DEFAULT 1,
-    notify_move INTEGER DEFAULT 1,
-    notify_assign INTEGER DEFAULT 1,
-    notify_due INTEGER DEFAULT 1,
-    updated_at INTEGER
-  )`).run();
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS calendar_tokens (
-    user_id TEXT PRIMARY KEY,
-    refresh_token TEXT NOT NULL,
-    email TEXT,
-    updated_at INTEGER
-  )`).run();
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS auth_tokens (
-    token TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    purpose TEXT NOT NULL,
-    origin TEXT,
-    expires_at INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
-  )`).run();
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS rate_limits (
-    key TEXT NOT NULL,
-    window_start INTEGER NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (key, window_start)
-  )`).run();
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS board_deletions (
-    board_id TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
-    deleted_at INTEGER NOT NULL,
-    PRIMARY KEY (board_id, owner_id)
-  )`).run();
-  // Idempotent column migrations for existing databases (each fails silently if present)
-  const alters = [
-    'ALTER TABLE users ADD COLUMN verified INTEGER DEFAULT 0',
-    'ALTER TABLE users ADD COLUMN twofa_secret TEXT',
-    'ALTER TABLE users ADD COLUMN pending_twofa_secret TEXT',
-    'ALTER TABLE users ADD COLUMN pass_iterations INTEGER',
-    'ALTER TABLE sessions ADD COLUMN device TEXT',
-    'ALTER TABLE sessions ADD COLUMN last_seen INTEGER',
-    'ALTER TABLE sessions ADD COLUMN session_id TEXT',
-    'ALTER TABLE sessions ADD COLUMN expires_at INTEGER',
-    "ALTER TABLE board_shares ADD COLUMN role TEXT NOT NULL DEFAULT 'editor'",
-  ];
-  for (const sql of alters) {
-    try { await env.DB.prepare(sql).run(); } catch (e) { /* column already exists */ }
-  }
-  try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email IS NOT NULL').run(); } catch (e) {}
-  // Older databases keyed boards by (board_id, owner_id); every query treats board_id as unique.
-  try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS boards_board_id_unique ON boards(board_id)').run(); } catch (e) {}
-  try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS sessions_session_id_unique ON sessions(session_id) WHERE session_id IS NOT NULL').run(); } catch (e) {}
-  // Legacy rows stored raw tokens: hash them in place (existing logins keep working).
-  for (const table of ['sessions', 'auth_tokens']) {
-    try {
-      const legacy = await env.DB.prepare(`SELECT token FROM ${table} WHERE token NOT LIKE '${TOKEN_HASH_PREFIX}%'`).all();
-      for (const row of legacy.results || []) {
-        await env.DB.prepare(`UPDATE ${table} SET token = ? WHERE token = ?`).bind(await hashToken(row.token), row.token).run();
-      }
-    } catch (e) {}
-  }
-  // Every session gets a public id, so the sessions list never exposes token material.
-  try { await env.DB.prepare('UPDATE sessions SET session_id = lower(hex(randomblob(12))) WHERE session_id IS NULL').run(); } catch (e) {}
-  try { await env.DB.prepare('UPDATE sessions SET expires_at = created_at + ? WHERE expires_at IS NULL').bind(30 * 24 * 3600 * 1000).run(); } catch (e) {}
-  try { await env.DB.prepare('DELETE FROM auth_tokens WHERE expires_at <= ?').bind(Date.now()).run(); } catch (e) {}
-  try { await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(Date.now() - 2 * 24 * 3600 * 1000).run(); } catch (e) {}
-}
-
-let tablesReadyPromise = null;
-async function ensureTables(env) {
-  if (!tablesReadyPromise) {
-    tablesReadyPromise = ensureTablesNow(env).catch(error => {
-      tablesReadyPromise = null;
-      throw error;
-    });
-  }
-  return tablesReadyPromise;
-}
-
 async function checkRateLimit(env, key, limit, windowMs) {
   const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
-  await env.DB.prepare(`INSERT INTO rate_limits (key, window_start, attempts) VALUES (?, ?, 1)
-    ON CONFLICT(key, window_start) DO UPDATE SET attempts = attempts + 1`)
+  await env.DB.prepare(`INSERT INTO rate_limits (rl_key, window_start, attempts) VALUES (?, ?, 1)
+    ON CONFLICT(rl_key, window_start) DO UPDATE SET attempts = attempts + 1`)
     .bind(key, windowStart).run();
-  const row = await env.DB.prepare('SELECT attempts FROM rate_limits WHERE key = ? AND window_start = ?')
+  const row = await env.DB.prepare('SELECT attempts FROM rate_limits WHERE rl_key = ? AND window_start = ?')
     .bind(key, windowStart).first();
   return Number(row?.attempts || 0) <= limit;
 }
@@ -315,15 +210,8 @@ async function sendWebhook(url, type, msg) {
 }
 
 async function sendEmail(env, to, subject, text) {
-  const key = env.RESEND_API_KEY;
-  if (!key) return false;
-  const from = env.NOTIFY_EMAIL_FROM || 'AUS Workspace <onboarding@resend.dev>';
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-    body: JSON.stringify({ from, to, subject, text }),
-  });
-  return res.ok;
+  if (!env.MAILER) return false;
+  return env.MAILER.send({ to, subject, text });
 }
 
 // ---------- GOOGLE CALENDAR ----------
@@ -367,12 +255,56 @@ async function gcalDeleteEvent(env, accessToken, calendarId, eventId) {
   }).catch(() => {});
 }
 
+// Short-lived, single-use OAuth state (Google sign-in, Calendar connect).
+async function saveOAuthState(env, state, data) {
+  await env.DB.prepare('DELETE FROM oauth_states WHERE expires_at <= ?').bind(Date.now()).run();
+  await env.DB.prepare('INSERT INTO oauth_states (state, data, expires_at) VALUES (?, ?, ?)')
+    .bind(state, JSON.stringify(data), Date.now() + 10 * 60 * 1000).run();
+}
+async function takeOAuthState(env, state) {
+  if (!state || !/^[0-9a-f]{48}$/.test(state)) return null;
+  const row = await env.DB.prepare('SELECT data, expires_at FROM oauth_states WHERE state = ?').bind(state).first();
+  if (!row) return null;
+  await env.DB.prepare('DELETE FROM oauth_states WHERE state = ?').bind(state).run();
+  if (row.expires_at <= Date.now()) return null;
+  try { return JSON.parse(row.data); } catch (e) { return null; }
+}
+
+/** Remove expired tokens, sessions, OAuth states and old rate-limit windows. */
+async function cleanupExpired(env) {
+  const now = Date.now();
+  await env.DB.prepare('DELETE FROM auth_tokens WHERE expires_at <= ?').bind(now).run();
+  await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now).run();
+  await env.DB.prepare('DELETE FROM oauth_states WHERE expires_at <= ?').bind(now).run();
+  await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(now - 2 * 24 * 3600 * 1000).run();
+}
+
+// Uploaded files are served back only with a simple, non-executable media type.
+function safeContentType(value) {
+  const type = String(value || '').split(';')[0].trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(type) && !/html|xml|javascript|svg/.test(type)
+    ? type : 'application/octet-stream';
+}
+
+async function deleteBoardFiles(env, boardId) {
+  try { await env.FILES.deleteBoard(boardId); } catch (e) { /* best effort */ }
+  await env.DB.prepare('DELETE FROM files WHERE board_id = ?').bind(boardId).run();
+}
+
+// ALLOWED_EMAIL_DOMAINS="aus.swiss,example.org" restricts who can create an account.
+function emailDomainAllowed(email, env) {
+  const domains = String(env.ALLOWED_EMAIL_DOMAINS || '').split(',').map(d => d.trim().toLowerCase()).filter(Boolean);
+  if (!domains.length) return true;
+  const domain = String(email).toLowerCase().split('@').pop();
+  return domains.includes(domain);
+}
+
 function isBoardOwner(row, me) { return row && row.owner_id === me.id; }
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
-    headers: { 'Content-Type': 'application/json', ...SECURITY_HEADERS, ...CORS },
+    headers: { 'Content-Type': 'application/json', ...SECURITY_HEADERS },
   });
 }
 
@@ -462,25 +394,19 @@ async function boardRole(request, env, boardId, userId, username) {
 }
 
 export default {
-  async fetch(request, env) {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS });
-    }
+  async fetch(request, env, ctx = {}) {
 
     const url = new URL(request.url);
     const path = url.pathname;
     const iterations = Math.max(210000, Number(env.PBKDF2_ITERATIONS || 210000));
 
     try {
-      // Apply idempotent migrations before any route queries newly-added columns.
-      await ensureTables(env);
       // ---------- ACCOUNTS ----------
       const device = (request.headers.get('X-Device') || '').slice(0, 60) || null;
       const originOf = (request.headers.get('Origin') || '').replace(/\/+$/, '');
-      const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+      const clientIp = ctx.clientIp || 'unknown';
 
       if (path === '/api/register' && request.method === 'POST') {
-        await ensureTables(env);
         if (!(await checkRateLimit(env, `register:${clientIp}`, 5, 15 * 60 * 1000))) return json({ error: 'Too many attempts — try again later' }, 429);
         const body = await readJson(request);
         const username = String(body?.username || '').trim();
@@ -491,7 +417,8 @@ export default {
         if (password.length < 10) return json({ error: 'Password must be at least 10 characters' }, 400);
         if (!email) return json({ error: 'Email is required for verification and account recovery' }, 400);
         if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: 'That email address looks invalid' }, 400);
-        const taken = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
+        if (!emailDomainAllowed(email, env)) return json({ error: 'Sign-up is limited to company email addresses' }, 403);
+        const taken = await env.DB.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').bind(username).first();
         if (taken) return json({ error: 'That username is already taken' }, 409);
         if (email) {
           const emailTaken = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
@@ -514,12 +441,11 @@ export default {
       }
 
       if (path === '/api/login' && request.method === 'POST') {
-        await ensureTables(env);
         const body = await readJson(request);
         const username = String(body?.username || '').trim();
         const password = String(body?.password || '');
         if (!(await checkRateLimit(env, `login:${clientIp}:${username.toLowerCase()}`, 10, 15 * 60 * 1000))) return json({ error: 'Too many login attempts — try again later' }, 429);
-        const user = await env.DB.prepare('SELECT id, username, pass_hash, salt, pass_iterations, email, verified, twofa_secret FROM users WHERE username = ?').bind(username).first();
+        const user = await env.DB.prepare('SELECT id, username, pass_hash, salt, pass_iterations, email, verified, twofa_secret FROM users WHERE LOWER(username) = LOWER(?)').bind(username).first();
         if (!user) return json({ error: 'Invalid username or password' }, 401);
         const userIterations = Number(user.pass_iterations || 10000);
         const hash = await hashPassword(password, user.salt, userIterations);
@@ -534,7 +460,6 @@ export default {
           return json({ error: 'Verify your email first — check your inbox for the link', code: 'UNVERIFIED', email: user.email }, 403);
         }
         if (user.twofa_secret) {
-          await ensureTables(env);
           const tempToken = await issueAuthToken(env, user.id, '2fa', null, 5 * 60 * 1000);
           return json({ ok: true, twoFactorRequired: true, tempToken });
         }
@@ -551,7 +476,6 @@ export default {
       // ---------- EMAIL VERIFICATION ----------
       // Link from the verification email — public.
       if (path === '/api/verify' && request.method === 'GET') {
-        await ensureTables(env);
         const token = url.searchParams.get('token') || '';
         const tokenHash = token ? await hashToken(token) : '';
         const row = token ? await env.DB.prepare('SELECT user_id, origin, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'verify\'').bind(tokenHash).first() : null;
@@ -564,11 +488,10 @@ export default {
       }
 
       if (path === '/api/resend-verify' && request.method === 'POST') {
-        await ensureTables(env);
         if (!(await checkRateLimit(env, `resend:${clientIp}`, 5, 60 * 60 * 1000))) return json({ ok: true });
         const body = await readJson(request);
         const username = String(body?.username || '').trim();
-        const user = await env.DB.prepare('SELECT id, username, email, verified FROM users WHERE username = ?').bind(username).first();
+        const user = await env.DB.prepare('SELECT id, username, email, verified FROM users WHERE LOWER(username) = LOWER(?)').bind(username).first();
         if (user && user.email && !user.verified) {
           const t = await issueAuthToken(env, user.id, 'verify', callbackOrigin(body, originOf, env) || null, 24 * 3600 * 1000);
           await sendEmail(env, user.email, 'Verify your AUS Workspace account', `Hi ${user.username},\n\nConfirm your email to finish creating your account:\n${url.origin}/api/verify?token=${t}\n\nThis link expires in 24 hours. — AUS Workspace`);
@@ -578,11 +501,10 @@ export default {
 
       // ---------- PASSWORD RESET ----------
       if (path === '/api/forgot' && request.method === 'POST') {
-        await ensureTables(env);
         if (!(await checkRateLimit(env, `forgot:${clientIp}`, 5, 60 * 60 * 1000))) return json({ ok: true });
         const body = await readJson(request);
         const username = String(body?.username || '').trim();
-        const user = await env.DB.prepare('SELECT id, username, email FROM users WHERE username = ?').bind(username).first();
+        const user = await env.DB.prepare('SELECT id, username, email FROM users WHERE LOWER(username) = LOWER(?)').bind(username).first();
         if (user && user.email) {
           const t = await issueAuthToken(env, user.id, 'reset', callbackOrigin(body, originOf, env) || null, 30 * 60 * 1000);
           await sendEmail(env, user.email, 'Reset your AUS Workspace password', `Hi ${user.username},\n\nReset your password with this link (valid 30 minutes):\n${url.origin}/api/reset?token=${t}\n\nIf you didn\'t ask for this, you can ignore this email. — AUS Workspace`);
@@ -592,7 +514,6 @@ export default {
 
       // Link from the reset email — validates the token, then bounces to the app with it.
       if (path === '/api/reset' && request.method === 'GET') {
-        await ensureTables(env);
         const token = url.searchParams.get('token') || '';
         const row = token ? await env.DB.prepare('SELECT user_id, origin, expires_at FROM auth_tokens WHERE token = ? AND purpose = \'reset\'').bind(await hashToken(token)).first() : null;
         const ok = !!row && row.expires_at > Date.now();
@@ -602,7 +523,6 @@ export default {
       }
 
       if (path === '/api/reset' && request.method === 'POST') {
-        await ensureTables(env);
         const body = await readJson(request);
         const token = String(body?.token || '');
         const password = String(body?.password || '');
@@ -620,7 +540,6 @@ export default {
 
       // ---------- TWO-FACTOR (TOTP) ----------
       if (path === '/api/2fa/verify' && request.method === 'POST') {
-        await ensureTables(env);
         if (!(await checkRateLimit(env, `2fa:${clientIp}`, 10, 15 * 60 * 1000))) return json({ error: 'Too many attempts — log in again later' }, 429);
         const body = await readJson(request);
         const tempToken = String(body?.tempToken || '');
@@ -646,8 +565,7 @@ export default {
         const redirectUri = url.origin + '/api/auth/google/callback';
         const origin = callbackOrigin({ origin: requestedOrigin }, originOf, env);
         if (!origin) return json({ error: 'This application URL is not allowed' }, 400);
-        try { await env.FILES.put('google-state:' + state, origin, { expirationTtl: 600 }); }
-        catch (e) { return json({ error: 'Could not start Google login' }, 503); }
+        await saveOAuthState(env, state, { kind: 'login', origin });
         const params = new URLSearchParams({
           client_id: clientId,
           redirect_uri: redirectUri,
@@ -663,11 +581,8 @@ export default {
       if (path === '/api/auth/google/callback' && request.method === 'GET') {
         const code = url.searchParams.get('code') || '';
         const state = url.searchParams.get('state') || '';
-        let origin = null;
-        if (state) {
-          try { origin = await env.FILES.get('google-state:' + state); } catch (e) {}
-          try { await env.FILES.delete('google-state:' + state); } catch (e) {}
-        }
+        const saved = await takeOAuthState(env, state);
+        let origin = saved?.kind === 'login' ? saved.origin : null;
         const safeFallback = allowedAppUrls(env)[0] || url.origin;
         const fail = msg => Response.redirect((isAllowedAppUrl(origin, env) ? normalizeAppUrl(origin) : safeFallback) + '#google-error=' + encodeURIComponent(msg), 302);
         if (!state || !isAllowedAppUrl(origin, env)) return fail('Google login session is invalid or expired');
@@ -698,10 +613,8 @@ export default {
         } catch (e) { return fail('Could not reach Google'); }
         const info = infoRes ? await infoRes.json().catch(() => ({})) : {};
         const email = String(info.email || '').toLowerCase();
-        if (!email) return fail('Google account has no email');
-        // Make sure the email column exists (idempotent for pre-Google databases)
-        try { await env.DB.prepare('ALTER TABLE users ADD COLUMN email TEXT').run(); } catch (e) {}
-        await ensureTables(env);
+        if (!email || info.verified_email === false) return fail('Google account has no verified email');
+        if (!emailDomainAllowed(email, env)) return fail('Sign-in is limited to company email addresses');
         // Link by verified email: log into an existing account or create a new one.
         // Google emails are verified by Google, so these accounts skip email verification.
         let user = await env.DB.prepare('SELECT id, username, twofa_secret FROM users WHERE email = ?').bind(email).first();
@@ -732,14 +645,9 @@ export default {
       if (path === '/api/calendar/callback' && request.method === 'GET') {
         const code = url.searchParams.get('code') || '';
         const state = url.searchParams.get('state') || '';
-        let origin = null, stateUserId = '';
-        if (state) {
-          try {
-            const raw = await env.FILES.get('gcal-state:' + state);
-            if (raw) { try { const p = JSON.parse(raw); origin = p.origin; stateUserId = p.userId || ''; } catch (e) { origin = raw; } }
-          } catch (e) {}
-          try { await env.FILES.delete('gcal-state:' + state); } catch (e) {}
-        }
+        const saved = await takeOAuthState(env, state);
+        let origin = saved?.kind === 'calendar' ? saved.origin : null;
+        const stateUserId = saved?.kind === 'calendar' ? String(saved.userId || '') : '';
         const safeFallback = allowedAppUrls(env)[0] || url.origin;
         const fail = msg => Response.redirect((isAllowedAppUrl(origin, env) ? normalizeAppUrl(origin) : safeFallback) + '#calendar-error=' + encodeURIComponent(msg), 302);
         if (!state || !isAllowedAppUrl(origin, env)) return fail('Calendar connection session is invalid or expired');
@@ -774,7 +682,6 @@ export default {
         } catch (e) { /* email unknown */ }
         const info = infoRes ? await infoRes.json().catch(() => ({})) : {};
         const email = String(info.email || '').toLowerCase();
-        await ensureTables(env);
         await env.DB.prepare('INSERT INTO calendar_tokens (user_id, refresh_token, email, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET refresh_token = excluded.refresh_token, email = excluded.email, updated_at = excluded.updated_at')
           .bind(calUser.id, tok.refresh_token, email || null, Date.now()).run();
         return Response.redirect(origin + '#calendar-connected', 302);
@@ -809,7 +716,6 @@ export default {
 
       // ---------- USER DIRECTORY (for card assignees) ----------
       if (path === '/api/users' && request.method === 'GET') {
-        await ensureTables(env);
         const boardId = String(url.searchParams.get('boardId') || '');
         if (!boardId) return json({ users: [me.username] });
         if (!BOARD_ID_RE.test(boardId)) return json({ error: 'invalid boardId' }, 400);
@@ -822,7 +728,6 @@ export default {
 
       // ---------- 2FA management ----------
       if (path === '/api/2fa/enable' && request.method === 'POST') {
-        await ensureTables(env);
         const secret = base32Encode(new Uint8Array(crypto.getRandomValues(new Uint8Array(20))));
         await env.DB.prepare('UPDATE users SET pending_twofa_secret = ? WHERE id = ?').bind(secret, me.id).run();
         const otpauth = `otpauth://totp/AUS%20Workspace:${encodeURIComponent(me.username)}?secret=${secret}&issuer=AUS%20Workspace&period=30&digits=6`;
@@ -881,14 +786,8 @@ export default {
         // Remove everything the user owns or is part of
         const owned = await env.DB.prepare('SELECT board_id FROM boards WHERE owner_id = ?').bind(me.id).all();
         for (const b of (owned.results || [])) {
-          try {
-            let cursor;
-            do {
-              const listed = await env.FILES.list({ prefix: b.board_id + '/', cursor });
-              for (const k of listed.keys) await env.FILES.delete(k.name);
-              cursor = listed.cursor;
-            } while (cursor);
-          } catch (e) {}
+          await deleteBoardFiles(env, b.board_id);
+          await env.DB.prepare('DELETE FROM whiteboard_elements WHERE board_id = ?').bind(b.board_id).run();
         }
         await env.DB.prepare('DELETE FROM board_integrations WHERE board_id IN (SELECT board_id FROM boards WHERE owner_id = ?)').bind(me.id).run();
         await env.DB.prepare('DELETE FROM boards WHERE owner_id = ?').bind(me.id).run();
@@ -897,7 +796,7 @@ export default {
         await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(me.id).run();
         await env.DB.prepare('DELETE FROM auth_tokens WHERE user_id = ?').bind(me.id).run();
         await env.DB.prepare('DELETE FROM calendar_tokens WHERE user_id = ?').bind(me.id).run();
-        await env.DB.prepare('DELETE FROM workspaces WHERE key = ?').bind(me.id).run();
+        await env.DB.prepare('DELETE FROM workspaces WHERE user_id = ?').bind(me.id).run();
         await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(me.id).run();
         return json({ ok: true });
       }
@@ -985,15 +884,9 @@ export default {
             .bind(boardId, me.id, Date.now()).run();
           await env.DB.prepare('DELETE FROM boards WHERE board_id = ?').bind(boardId).run();
           await env.DB.prepare('DELETE FROM board_shares WHERE board_id = ?').bind(boardId).run();
-          // best-effort cleanup of attached files
-          try {
-            let cursor;
-            do {
-              const listed = await env.FILES.list({ prefix: boardId + '/', cursor });
-              for (const k of listed.keys) await env.FILES.delete(k.name);
-              cursor = listed.cursor;
-            } while (cursor);
-          } catch (e) { /* ignore */ }
+          await deleteBoardFiles(env, boardId);
+          await env.DB.prepare('DELETE FROM whiteboard_elements WHERE board_id = ?').bind(boardId).run();
+          await env.DB.prepare('DELETE FROM board_integrations WHERE board_id = ?').bind(boardId).run();
           return json({ ok: true });
         }
       }
@@ -1017,13 +910,14 @@ export default {
         const board = await env.DB.prepare('SELECT owner_id FROM boards WHERE board_id = ?').bind(boardId).first();
         if (!board) return json({ error: 'Board not found' }, 404);
         if (board.owner_id !== me.id) return json({ error: 'Only the owner can share this board' }, 403);
-        const target = await env.DB.prepare('SELECT username FROM users WHERE username = ?').bind(username).first();
+        const target = await env.DB.prepare('SELECT username FROM users WHERE LOWER(username) = LOWER(?)').bind(username).first();
         if (!target) return json({ error: `No user named "${username}"` }, 404);
+        if (target.username === me.username) return json({ error: 'You already own this board' }, 400);
         const role = body?.role === 'viewer' ? 'viewer' : 'editor';
         await env.DB.prepare(
           `INSERT INTO board_shares (board_id, owner_id, shared_with, role) VALUES (?, ?, ?, ?)
            ON CONFLICT(board_id, shared_with) DO UPDATE SET role = excluded.role`
-        ).bind(boardId, me.id, username, role).run();
+        ).bind(boardId, me.id, target.username, role).run();
         return json({ ok: true, role });
       }
 
@@ -1041,7 +935,7 @@ export default {
       // ---------- PER-USER WORKSPACE (settings, focus sessions) ----------
       if (path === '/api/workspace') {
         if (request.method === 'GET') {
-          const row = await env.DB.prepare('SELECT data, updated_at FROM workspaces WHERE key = ?').bind(me.id).first();
+          const row = await env.DB.prepare('SELECT data, updated_at FROM workspaces WHERE user_id = ?').bind(me.id).first();
           if (!row) return json({ data: null, updatedAt: null });
           let data = null;
           try { data = JSON.parse(row.data); } catch (e) {}
@@ -1054,47 +948,57 @@ export default {
             return json({ error: 'invalid data or updatedAt' }, 400);
           }
           if (serializedSize(data) > MAX_WORKSPACE_BYTES) return json({ error: 'workspace data is too large' }, 413);
-          const existing = await env.DB.prepare('SELECT updated_at FROM workspaces WHERE key = ?').bind(me.id).first();
+          const existing = await env.DB.prepare('SELECT updated_at FROM workspaces WHERE user_id = ?').bind(me.id).first();
           if (existing && existing.updated_at > updatedAt) return json({ rejected: true, serverUpdatedAt: existing.updated_at });
           await env.DB.prepare(
-            `INSERT INTO workspaces (key, data, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+            `INSERT INTO workspaces (user_id, data, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
           ).bind(me.id, JSON.stringify(data), updatedAt).run();
           return json({ ok: true });
         }
       }
 
-      // ---------- FILES (Workers KV, namespaced per board) ----------
+      // ---------- FILES (bytes on disk, metadata in the files table) ----------
       if (path === '/api/files') {
         const boardId = url.searchParams.get('boardId') || '';
         const id = url.searchParams.get('id') || '';
         if (!BOARD_ID_RE.test(boardId) || !FILE_ID_RE.test(id)) return json({ error: 'invalid boardId or id' }, 400);
         const role = await boardRole(request, env, boardId, me.id, me.username);
         if (!role) return json({ error: 'No access to this board' }, 403);
-        const kvKey = `${boardId}/${id}`;
 
         if (request.method === 'PUT') {
           if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
-          const type = request.headers.get('Content-Type') || 'application/octet-stream';
+          const type = safeContentType(request.headers.get('Content-Type'));
           const declaredLength = Number(request.headers.get('Content-Length') || 0);
           if (declaredLength > MAX_FILE_BYTES) return json({ error: 'file is too large (20 MB maximum)' }, 413);
-          const buf = await request.arrayBuffer();
+          const buf = Buffer.from(await request.arrayBuffer());
           if (buf.byteLength > MAX_FILE_BYTES) return json({ error: 'file is too large (20 MB maximum)' }, 413);
-          await env.FILES.put(kvKey, buf, { metadata: { type } });
+          await env.FILES.put(boardId, id, buf);
+          await env.DB.prepare(`INSERT INTO files (board_id, file_id, content_type, size, created_at) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(board_id, file_id) DO UPDATE SET content_type = excluded.content_type, size = excluded.size, created_at = excluded.created_at`)
+            .bind(boardId, id, type, buf.byteLength, Date.now()).run();
           return json({ ok: true, bytes: buf.byteLength });
         }
 
         if (request.method === 'GET') {
-          const obj = await env.FILES.getWithMetadata(kvKey, { type: 'arrayBuffer' });
-          if (obj === null || obj.value === null || obj.value === undefined) return json({ error: 'not found' }, 404);
-          return new Response(obj.value, {
-            headers: { 'Content-Type': obj.metadata?.type || 'application/octet-stream', ...SECURITY_HEADERS, ...CORS },
+          const meta = await env.DB.prepare('SELECT content_type FROM files WHERE board_id = ? AND file_id = ?').bind(boardId, id).first();
+          const bytes = meta ? await env.FILES.get(boardId, id) : null;
+          if (!bytes) return json({ error: 'not found' }, 404);
+          return new Response(bytes, {
+            headers: {
+              'Content-Type': meta.content_type,
+              // Same-origin user content: never let a browser render it as a page.
+              'Content-Disposition': 'attachment',
+              'Content-Security-Policy': "sandbox; default-src 'none'",
+              ...SECURITY_HEADERS,
+            },
           });
         }
 
         if (request.method === 'DELETE') {
           if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
-          await env.FILES.delete(kvKey);
+          await env.FILES.delete(boardId, id);
+          await env.DB.prepare('DELETE FROM files WHERE board_id = ? AND file_id = ?').bind(boardId, id).run();
           return json({ ok: true });
         }
       }
@@ -1105,7 +1009,6 @@ export default {
         if (!BOARD_ID_RE.test(boardId)) return json({ error: 'invalid boardId' }, 400);
         const row = await env.DB.prepare('SELECT owner_id FROM boards WHERE board_id = ?').bind(boardId).first();
         if (!isBoardOwner(row, me)) return json({ error: 'Only the owner can manage integrations' }, 403);
-        await ensureTables(env);
         const cfg = await env.DB.prepare('SELECT * FROM board_integrations WHERE board_id = ?').bind(boardId).first();
         if (!cfg) return json({ boardId });
         return json({
@@ -1126,7 +1029,6 @@ export default {
         if (!BOARD_ID_RE.test(boardId)) return json({ error: 'invalid boardId' }, 400);
         const row = await env.DB.prepare('SELECT owner_id FROM boards WHERE board_id = ?').bind(boardId).first();
         if (!isBoardOwner(row, me)) return json({ error: 'Only the owner can manage integrations' }, 403);
-        await ensureTables(env);
         const webhookUrl = String(body?.webhookUrl || '').trim();
         const webhookType = ['slack', 'discord', 'teams'].includes(body?.webhookType) ? body.webhookType : '';
         const notifyEmail = String(body?.notifyEmail || '').trim();
@@ -1151,7 +1053,6 @@ export default {
         const role = await boardRole(request, env, boardId, me.id, me.username);
         if (!role) return json({ error: 'No access to this board' }, 403);
         if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
-        await ensureTables(env);
         const cfg = await env.DB.prepare('SELECT * FROM board_integrations WHERE board_id = ?').bind(boardId).first();
         if (!cfg) return json({ ok: true, delivered: {} });
         const flag = 'notify_' + type;
@@ -1169,15 +1070,13 @@ export default {
       if (path === '/api/calendar/connect' && request.method === 'GET') {
         const clientId = env.GOOGLE_CLIENT_ID;
         if (!clientId) return json({ error: 'Google login is not configured (set GOOGLE_CLIENT_ID)' }, 500);
-        await ensureTables(env);
         const requestedOrigin = url.searchParams.get('origin') || '';
         if (requestedOrigin && !isAllowedAppUrl(requestedOrigin, env)) return json({ error: 'This application URL is not allowed' }, 400);
         const state = randomHex(24);
         const redirectUri = url.origin + '/api/calendar/callback';
         const origin = callbackOrigin({ origin: requestedOrigin }, originOf, env);
         if (!origin) return json({ error: 'This application URL is not allowed' }, 400);
-        try { await env.FILES.put('gcal-state:' + state, JSON.stringify({ origin, userId: me.id }), { expirationTtl: 600 }); }
-        catch (e) { return json({ error: 'Could not start Calendar connection' }, 503); }
+        await saveOAuthState(env, state, { kind: 'calendar', origin, userId: me.id });
         const params = new URLSearchParams({
           client_id: clientId, redirect_uri: redirectUri,
           response_type: 'code', scope: GCAL_SCOPE, access_type: 'offline', prompt: 'consent', state,
@@ -1186,13 +1085,11 @@ export default {
       }
 
       if (path === '/api/calendar/status' && request.method === 'GET') {
-        await ensureTables(env);
         const row = await env.DB.prepare('SELECT email FROM calendar_tokens WHERE user_id = ?').bind(me.id).first();
         return json(row ? { connected: true, email: row.email } : { connected: false });
       }
 
       if (path === '/api/calendar/disconnect' && request.method === 'POST') {
-        await ensureTables(env);
         await env.DB.prepare('DELETE FROM calendar_tokens WHERE user_id = ?').bind(me.id).run();
         return json({ ok: true });
       }
@@ -1205,7 +1102,6 @@ export default {
         const role = await boardRole(request, env, boardId, me.id, me.username);
         if (!role) return json({ error: 'No access to this board' }, 403);
         if (role === 'viewer') return json({ error: 'This board is view-only for you' }, 403);
-        await ensureTables(env);
         const tok = await env.DB.prepare('SELECT refresh_token FROM calendar_tokens WHERE user_id = ?').bind(me.id).first();
         if (!tok) return json({ error: 'Calendar not connected' }, 400);
         const accessToken = await gcalAccessToken(env, tok.refresh_token);
@@ -1228,7 +1124,8 @@ export default {
 };
 
 export {
-  CORS,
+  cleanupExpired,
+  toPublicUrl,
   hashToken,
   normalizeAppUrl,
   allowedAppUrls,

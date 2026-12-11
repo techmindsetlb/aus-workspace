@@ -16,8 +16,7 @@ function appOrigin() {
 function googleLogin() {
   const btn = document.getElementById('googleBtn');
   if (btn) btn.disabled = true;
-  if (!settings.syncUrl) settings.syncUrl = DEFAULT_SYNC_URL;
-  const base = apiBase();
+  const base = API_BASE;
   const origin = appOrigin();
   location.href = base + '/api/auth/google' + (origin ? '?origin=' + encodeURIComponent(origin) : '');
 }
@@ -95,10 +94,9 @@ async function submit2fa() {
   const code = document.getElementById('auth2faCode').value.trim();
   if (!code || !auth2fa) { setAuthError('Enter your 6-digit code'); return; }
   setAuthError('');
-  if (!settings.syncUrl) settings.syncUrl = DEFAULT_SYNC_URL;
   const btn = document.getElementById('authSubmitBtn');
   try {
-    const res = await fetch(apiBase() + '/api/2fa/verify', {
+    const res = await fetch(API_BASE + '/api/2fa/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Device': deviceName() },
       body: JSON.stringify({ tempToken: auth2fa.tempToken, code })
@@ -116,7 +114,7 @@ async function submit2fa() {
     syncSettings();
     unlockApp(true);
   } catch (e) {
-    setAuthError(e.message === 'Failed to fetch' ? 'Cannot reach the sync server — check the Worker URL' : e.message);
+    setAuthError(e.message === 'Failed to fetch' ? 'Cannot reach the server — check your connection and try again' : e.message);
   }
 }
 
@@ -129,7 +127,7 @@ async function resendVerify() {
   const username = (document.getElementById('authUsername').value || '').trim();
   if (!username) { setAuthError('Enter your username to resend'); return; }
   try {
-    const base = apiBase();
+    const base = API_BASE;
     await fetch(base + '/api/resend-verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, origin: appOrigin() }) });
     setAuthError('📧 Verification email sent — check your inbox');
     hideResend();
@@ -148,7 +146,7 @@ async function forgotPassword() {
   const btn = document.getElementById('authForgot')?.querySelector('button');
   if (btn) btn.disabled = true;
   try {
-    const base = apiBase();
+    const base = API_BASE;
     await fetch(base + '/api/forgot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, origin: appOrigin() }) });
     setAuthError('📧 If that account exists, a reset link is on its way — check your inbox');
   } catch (e) { setAuthError('Could not reach the server — try again later'); }
@@ -182,7 +180,6 @@ async function authSubmit() {
   const email = document.getElementById('authEmail') ? document.getElementById('authEmail').value.trim() : '';
   setAuthError('');
   if (!username || !password) { setAuthError('Enter a username and password'); return; }
-  if (!settings.syncUrl) settings.syncUrl = DEFAULT_SYNC_URL;
   const isRegister = authTab === 'register';
   if (isRegister && !email) { setAuthError('Enter your work email for verification and recovery'); return; }
   const btn = document.getElementById('authSubmitBtn');
@@ -191,7 +188,7 @@ async function authSubmit() {
   btn.textContent = isRegister ? 'Creating…' : 'Logging in…';
   try {
     const body = isRegister ? { username, password, email, origin: appOrigin() } : { username, password };
-    const res = await fetch(apiBase() + (isRegister ? '/api/register' : '/api/login'), {
+    const res = await fetch(API_BASE + (isRegister ? '/api/register' : '/api/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Device': deviceName() },
       body: JSON.stringify(body)
@@ -230,7 +227,7 @@ async function authSubmit() {
     else if (isRegister && email && j.verifySent === true) toast('📧 Verification email sent — check your inbox', 'ok');
     unlockApp(true);
   } catch (e) {
-    setAuthError(e.message === 'Failed to fetch' ? 'Cannot reach the sync server — check the Worker URL in Settings, or try again later' : e.message);
+    setAuthError(e.message === 'Failed to fetch' ? 'Cannot reach the server — check your connection and try again' : e.message);
   } finally {
     btn.disabled = false;
     btn.textContent = authTab === 'register' ? 'Sign up' : 'Log in';
@@ -250,20 +247,15 @@ function unlockApp(justLoggedIn) {
 }
 
 function logout() {
-  if (AUTH.token && SYNC.url) {
-    fetch(SYNC.url + '/api/logout', { method: 'POST', headers: authHeaders() }).catch(() => {});
+  if (AUTH.token) {
+    // keepalive: the request completes even though the page reloads right away.
+    fetch(SYNC.url + '/api/logout', { method: 'POST', headers: authHeaders(), keepalive: true }).catch(() => {});
   }
   clearAuth();
-  syncSettings();
-  setSyncState('off');
-  closeModal();
-  const u = document.getElementById('authUsername');
-  const p = document.getElementById('authPassword');
-  if (u) u.value = '';
-  if (p) p.value = '';
-  setAuthError('');
-  showAuthTab('login');
-  showAuthScreen('');
+  // Reload for a clean slate: no state, caches or timers of this account survive
+  // into the next login on this browser. Unsynced edits stay queued in this
+  // account's storage and are pushed at its next login.
+  location.reload();
 }
 
 // Boot-time hash handling for the account flows: #verified, #auth-error, #reset-token
@@ -315,7 +307,7 @@ async function submitReset() {
   if (p1 !== p2) { if (err) err.textContent = 'Passwords do not match'; return; }
   if (!resetToken) { if (err) err.textContent = 'Reset link is invalid or expired'; return; }
   try {
-    const base = apiBase();
+    const base = API_BASE;
     const res = await fetch(base + '/api/reset', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: resetToken, password: p1 })
@@ -333,7 +325,6 @@ async function checkAuth() {
   const hasToken = loadAuth();
   if (!hasToken) return; // auth screen stays visible
   syncSettings();
-  if (!SYNC.url) { unlockApp(false); return; }
   try {
     const res = await fetch(SYNC.url + '/api/me', { headers: authHeaders() });
     if (res.ok) { unlockApp(false); return; }

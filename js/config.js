@@ -48,47 +48,6 @@ const DATA = {
           { id: 'ai14', title: 'Analytics + cookie consent rollout', desc: 'GA4 + consent banner for EU compliance', prio: 'high', tags: ['dev'], due: null, done: true },
           { id: 'ai15', title: 'Migrate site to new hosting', desc: 'Moved to faster EU hosting with SSL', prio: 'high', tags: ['dev'], due: null, done: true }
         ] }
-      ] },
-    { id: 'cp', title: 'Client Projects', icon: '💼', color: 'mint',
-      cards: [
-        { id: 'c1', title: 'Finish e-commerce build — Shopify', desc: 'Product pages, checkout flow, payment gateway setup', prio: 'high', tags: ['dev', 'client'], done: false, due: '2026-08-15' },
-        { id: 'c2', title: 'Framer landing page for SaaS client', desc: 'Hero, pricing section, conversion-focused copy', prio: 'medium', tags: ['design', 'client'], done: false, due: '2026-08-18' },
-        { id: 'c3', title: 'WordPress speed optimization', desc: 'Image compression, caching, Core Web Vitals targets', prio: 'high', tags: ['dev'], done: false, due: '2026-08-13' },
-        { id: 'c4', title: 'Fix mobile nav on client site', desc: 'Hamburger menu + smooth scroll issues', prio: 'low', tags: ['dev'], done: false, due: null },
-        { id: 'c5', title: 'Set up client staging environment', desc: 'Subdomain + DB clone for testing', prio: 'low', tags: ['dev'], done: false, due: null }
-      ] },
-    { id: 'sa', title: 'SaaS Products', icon: '🚀', color: 'teal',
-      cards: [
-        { id: 'c6', title: 'Cafe/POS — delivery orders module', desc: 'Online ordering integration for the POS system', prio: 'high', tags: ['dev'], done: false, due: '2026-08-20' },
-        { id: 'c7', title: 'Clinic system — appointment reminders', desc: 'WhatsApp/SMS reminders for bookings', prio: 'medium', tags: ['dev'], done: false, due: '2026-08-25' },
-        { id: 'c8', title: 'Update pricing page', desc: 'New plan tiers + FAQ section', prio: 'medium', tags: ['content', 'design'], done: false, due: '2026-08-14' },
-        { id: 'c9', title: 'User dashboard analytics', desc: 'Revenue + usage charts for admins', prio: 'low', tags: ['dev', 'idea'], done: false, due: null }
-      ] },
-    { id: 'mw', title: 'Maintenance', icon: '🛠️', color: 'warm',
-      cards: [
-        { id: 'c10', title: 'Monthly plugin updates', desc: 'All WordPress client sites', prio: 'high', tags: ['dev', 'urgent'], done: false, due: '2026-08-12' },
-        { id: 'c11', title: 'Security hardening check', desc: '2FA, login attempts, malware scan', prio: 'medium', tags: ['dev'], done: false, due: '2026-08-17' },
-        { id: 'c12', title: 'Uptime report review', desc: 'Check monitoring dashboards for all clients', prio: 'low', tags: ['meeting'], done: false, due: null },
-        { id: 'c13', title: 'Backup verification', desc: 'Test restore on staging for 2 clients', prio: 'low', tags: ['dev'], done: false, due: null }
-      ] },
-    { id: 'lp', title: 'Leads & Pitches', icon: '📈', color: 'blue',
-      cards: [
-        { id: 'c14', title: 'Follow up — cafe website inquiry', desc: 'Sent quote Monday, follow up today', prio: 'high', tags: ['client', 'meeting'], done: false, due: '2026-08-12' },
-        { id: 'c15', title: 'Send proposal — clinic management', desc: 'LMS + booking system package', prio: 'medium', tags: ['client'], done: false, due: '2026-08-14' },
-        { id: 'c16', title: 'Book discovery call', desc: 'UAE e-commerce lead — Thursday', prio: 'high', tags: ['meeting'], done: false, due: '2026-08-13' },
-        { id: 'c17', title: 'Prepare case study', desc: 'Dental clinic — before/after metrics', prio: 'low', tags: ['content'], done: false, due: null }
-      ] },
-    { id: 'il', title: 'Ideas & Learning', icon: '💡', color: 'purple',
-      cards: [
-        { id: 'c18', title: 'Try new AI dev tool', desc: 'Evaluate for client workflow', prio: 'medium', tags: ['idea'], done: false, due: null },
-        { id: 'c19', title: 'Side project — portfolio v2', desc: 'New sections + SaaS showcase', prio: 'medium', tags: ['design', 'idea'], done: false, due: '2026-09-01' },
-        { id: 'c20', title: 'Learn WebGL basics', desc: 'For interactive product demos', prio: 'low', tags: ['idea'], done: false, due: null }
-      ] },
-    { id: 'pe', title: 'Personal', icon: '🏠', color: 'green',
-      cards: [
-        { id: 'c21', title: 'Gym — push day', desc: 'Evening session', prio: 'medium', tags: ['personal'], done: false, due: '2026-08-11' },
-        { id: 'c22', title: 'Call family', desc: 'Weekly catch-up', prio: 'low', tags: ['personal'], done: false, due: null },
-        { id: 'c23', title: 'Grocery run', desc: 'Stock up for the week', prio: 'low', tags: ['personal'], done: false, due: null }
       ] }
   ]
 };
@@ -113,17 +72,19 @@ const BOARD_BGS = {
 };
 const BG_LABELS = { default: 'Default', mint: 'Mint', ocean: 'Ocean', purple: 'Purple', sunset: 'Sunset', coral: 'Coral', forest: 'Forest', slate: 'Slate', gold: 'Gold' };
 
-const STORAGE_KEY = 'abbass-workspace-trello';
-const SETTINGS_KEY = 'abbass-settings-trello';
-const SESSIONS_KEY = 'abbass-sessions-trello';
+// localStorage keys; each is suffixed with ":<username>" (see scopedStorageKey).
+const STORAGE_KEY = 'aus-boards';
+const SETTINGS_KEY = 'aus-settings';
+const SESSIONS_KEY = 'aus-focus-sessions';
 
-// Cloudflare Worker that provides accounts + sync (overridable in Settings).
-const DEFAULT_SYNC_URL = 'https://abbass-workspace-accounts.techmindset-leb.workers.dev';
-function apiBase() { return (settings.syncUrl || DEFAULT_SYNC_URL).trim().replace(/\/+$/, ''); }
+// The API is served by the same server as the app: all requests go to /api/... on this origin.
+const API_BASE = '';
+
+const AUTH_KEY = 'aus-auth'; // { token, username } of the signed-in account
 
 function storedAccountName() {
   try {
-    const saved = JSON.parse(localStorage.getItem('abbass-auth') || 'null');
+    const saved = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null');
     return String(saved?.username || '').trim().toLowerCase();
   } catch (e) { return ''; }
 }
@@ -133,23 +94,7 @@ function scopedStorageKey(base) {
 }
 
 function getScopedStorage(base) {
-  const key = scopedStorageKey(base);
-  let value = localStorage.getItem(key);
-  // One-time compatibility migration for the original single-account storage.
-  const account = storedAccountName();
-  if (value === null && account) {
-    const markerKey = 'aus-storage-migration-owner';
-    let migrationOwner = localStorage.getItem(markerKey);
-    if (!migrationOwner) {
-      migrationOwner = account;
-      localStorage.setItem(markerKey, account);
-    }
-    if (migrationOwner === account) {
-      value = localStorage.getItem(base);
-      if (value !== null) localStorage.setItem(key, value);
-    }
-  }
-  return value;
+  return localStorage.getItem(scopedStorageKey(base));
 }
 
 function setScopedStorage(base, value) {
@@ -160,7 +105,8 @@ function setScopedStorage(base, value) {
 // Every other account starts empty and sees only boards shared with them.
 // Change this if your own username differs from 'abbass'.
 const AIAAS_OWNER = 'abbass';
-const FILE_DB_NAME = 'abbass-files-trello';
+// Attachment cache (IndexedDB), one database per account: aus-files:<username>
+function fileDbName() { return 'aus-files:' + (storedAccountName() || 'anonymous'); }
 const FILE_DB_VERSION = 1;
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // Cloud sync-safe maximum
 const IMG_MAX_DIM = 1920; // max image dimension for compression

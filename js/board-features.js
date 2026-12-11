@@ -4,7 +4,7 @@
 
 // ===== INTEGRATIONS (Slack/Discord/Teams + email via the worker relay) =====
 function notifyEvent(type, board, card, extra) {
-  if (!SYNC.enabled || !SYNC.url || !board) return;
+  if (!SYNC.enabled || !board) return;
   const payload = {
     boardId: board.id,
     type,
@@ -17,7 +17,7 @@ function notifyEvent(type, board, card, extra) {
 
 // Push a card's due date to the connected Google Calendar (per user).
 async function syncCalendarEvent(board, card) {
-  if (!SYNC.enabled || !SYNC.url || !settings.calendarSync) return;
+  if (!SYNC.enabled || !settings.calendarSync) return;
   const username = AUTH.username;
   const gcal = card.gcal || {};
   const eventId = gcal[username] || '';
@@ -36,7 +36,7 @@ async function syncCalendarEvent(board, card) {
 }
 
 async function removeCalendarEvent(board, card) {
-  if (!SYNC.enabled || !SYNC.url || !settings.calendarSync) return;
+  if (!SYNC.enabled || !settings.calendarSync) return;
   const username = AUTH.username;
   const eventId = (card.gcal || {})[username] || '';
   if (!eventId) return;
@@ -344,7 +344,7 @@ function renderFieldsList(listId) {
 }
 
 // ===== DUE-DATE REMINDERS =====
-const REMIND_KEY = 'abbass-reminded';
+const REMIND_KEY = 'aus-reminded';
 function loadReminded() { try { return JSON.parse(getScopedStorage(REMIND_KEY) || '{}'); } catch(e) { return {}; } }
 function saveReminded(m) { try { setScopedStorage(REMIND_KEY, JSON.stringify(m)); } catch(e) {} }
 function requestNotificationPermission() {

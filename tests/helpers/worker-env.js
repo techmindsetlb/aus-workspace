@@ -1,65 +1,54 @@
-// The real worker running against an in-memory SQLite database built from
-// worker/schema.sql (D1 is SQLite) and an in-memory KV namespace.
-import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
-import worker from '../../worker/index.js';
+// The real API running on an in-memory SQLite database (same schema as MariaDB),
+// a temporary attachment directory, and a mailer that records messages.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import api from '../../server/api.js';
+import { openSqlite } from '../../server/db.js';
+import { createFileStore } from '../../server/files.js';
 
-export const WORKER_URL = 'https://worker.test';
+export const WORKER_URL = 'http://localhost';
 
-function d1(db) {
-  return {
-    prepare(sql) {
-      let args = [];
-      return {
-        bind(...values) { args = values; return this; },
-        async first() { return db.prepare(sql).get(...args) ?? null; },
-        async all() { return { results: db.prepare(sql).all(...args) }; },
-        async run() { db.prepare(sql).run(...args); return { success: true }; },
-      };
-    },
-  };
-}
-
-function kv() {
-  const map = new Map();
-  return {
-    map,
-    async get(key) { return map.has(key) ? map.get(key).value : null; },
-    async getWithMetadata(key) { return map.has(key) ? map.get(key) : { value: null, metadata: null }; },
-    async put(key, value, opts = {}) { map.set(key, { value, metadata: opts.metadata || null }); },
-    async delete(key) { map.delete(key); },
-    async list({ prefix = '' } = {}) { return { keys: [...map.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), cursor: null }; },
-  };
-}
-
-export function createWorkerEnv() {
-  const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync('worker/schema.sql', 'utf8'));
+export async function createWorkerEnv(extra = {}) {
+  const db = await openSqlite(':memory:');
+  await db.migrate();
+  const filesDir = mkdtempSync(join(tmpdir(), 'aus-files-'));
+  const outbox = [];
   const env = {
-    DB: d1(sqlite),
-    FILES: kv(),
-    APP_URLS: 'http://localhost',
+    DB: db,
+    FILES: createFileStore(filesDir),
+    MAILER: { configured: true, async send(message) { outbox.push(message); return true; } },
+    APP_URLS: WORKER_URL,
     PBKDF2_ITERATIONS: '210000',
+    ...extra,
   };
-  // fetch() as the frontend sees it: every request goes straight to the worker.
-  const fetch = async (url, init = {}) => worker.fetch(new Request(url, init), env);
-  const api = async (method, path, token, body) => {
-    const res = await fetch(WORKER_URL + path, {
+  // fetch() as the frontend sees it: relative /api URLs go straight to the API.
+  const fetch = async (url, init = {}) => api.fetch(new Request(new URL(url, WORKER_URL), init), env, { clientIp: '127.0.0.1' });
+  const api_ = async (method, path, token, body) => {
+    const res = await fetch(path, {
       method,
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  return { env, sqlite, fetch, api };
+  return {
+    env, db, outbox, filesDir, fetch, api: api_,
+    sqlite: db.raw,
+    close() { db.close(); rmSync(filesDir, { recursive: true, force: true }); },
+  };
 }
 
-/** Register, verify and log in a user; returns their session token. */
-export async function createUser({ sqlite, api }, username) {
-  const reg = await api('POST', '/api/register', null, { username, password: 'correct-horse-battery', email: `${username}@example.com` });
+/** Register, verify (through the emailed link) and log in a user; returns their session token. */
+export async function createUser(w, username) {
+  const reg = await w.api('POST', '/api/register', null, { username, password: 'correct-horse-battery', email: `${username}@example.com` });
   if (reg.status !== 200) throw new Error('register failed: ' + JSON.stringify(reg.body));
-  sqlite.prepare('UPDATE users SET verified = 1 WHERE username = ?').run(username);
-  const login = await api('POST', '/api/login', null, { username, password: 'correct-horse-battery' });
+  const mail = w.outbox.findLast(m => m.to === `${username}@example.com`);
+  const link = mail?.text.match(/https?:\/\/\S+\/api\/verify\?token=\S+/)?.[0];
+  if (!link) throw new Error('no verification link was emailed');
+  const verified = await w.fetch(link);
+  if (verified.status !== 302) throw new Error('verification failed');
+  const login = await w.api('POST', '/api/login', null, { username, password: 'correct-horse-battery' });
   if (!login.body?.token) throw new Error('login failed: ' + JSON.stringify(login.body));
   return login.body.token;
 }

@@ -1,11 +1,11 @@
-// Google Calendar connect: the OAuth state kept in KV must not contain the
+// Google Calendar connect: the OAuth state kept in the database must not contain the
 // user's session token, and the callback must still link the right user.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkerEnv, createUser } from './helpers/worker-env.js';
 
-test('calendar connect keeps no session token in KV and links the right user', async () => {
-  const w = createWorkerEnv();
+test('calendar connect stores no session token in the OAuth state and links the right user', async () => {
+  const w = await createWorkerEnv();
   const token = await createUser(w, 'alice');
   Object.assign(w.env, {
     GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret',
@@ -15,7 +15,7 @@ test('calendar connect keeps no session token in KV and links the right user', a
   const connect = await w.api('GET', '/api/calendar/connect?origin=http%3A%2F%2Flocalhost', token);
   assert.equal(connect.status, 200);
   const state = new URL(connect.body.url).searchParams.get('state');
-  const stored = w.env.FILES.map.get('gcal-state:' + state).value;
+  const stored = w.sqlite.prepare('SELECT data FROM oauth_states WHERE state = ?').get(state).data;
   assert.ok(!stored.includes(token), 'the session token is not stored');
 
   // Google's side of the flow, faked.
@@ -34,5 +34,5 @@ test('calendar connect keeps no session token in KV and links the right user', a
   }
   const status = await w.api('GET', '/api/calendar/status', token);
   assert.deepEqual(status.body, { connected: true, email: 'alice@gmail.example' });
-  assert.equal(w.env.FILES.map.has('gcal-state:' + state), false, 'state is single-use');
+  assert.equal(w.sqlite.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n, 0, 'state is single-use');
 });

@@ -41,7 +41,7 @@ function loadSettings() {
     const s = getScopedStorage(SETTINGS_KEY);
     if (s) { const p = JSON.parse(s); if (p.theme) return p; }
   } catch(e) {}
-  return { theme: 'midnight', logoStyle: 'emoji-name', quote: 'ship it — one task at a time 🚀', syncEnabled: true, syncUrl: DEFAULT_SYNC_URL, reminders: true, calendarSync: false };
+  return { theme: 'midnight', logoStyle: 'emoji-name', quote: 'ship it — one task at a time 🚀', syncEnabled: true, reminders: true, calendarSync: false };
 }
 
 function saveSettings() {
@@ -175,7 +175,7 @@ function seedAIAASBoard() {
   try {
     const me = String(AUTH.username || '').toLowerCase();
     if (me !== AIAAS_OWNER) return;
-    const flag = 'abbass-aiaas-seeded-' + me;
+    const flag = 'aus-aiaas-seeded-' + me;
     if (localStorage.getItem(flag)) return;
     if (state.boards.some(b => b.id === 'aiaas')) { localStorage.setItem(flag, '1'); return; }
     const src = DATA.boards.find(b => b.id === 'aiaas');

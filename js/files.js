@@ -8,7 +8,7 @@ let fileDb = null;
 function openFileDB() {
   return new Promise((resolve, reject) => {
     if (fileDb) { resolve(fileDb); return; }
-    const req = indexedDB.open(FILE_DB_NAME, FILE_DB_VERSION);
+    const req = indexedDB.open(fileDbName(), FILE_DB_VERSION);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
       if (!db.objectStoreNames.contains('files')) {
